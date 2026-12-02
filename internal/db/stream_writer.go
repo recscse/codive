@@ -96,9 +96,10 @@ func (w *IndexReplaceWriter) Rollback() error {
 
 func (w *IndexReplaceWriter) closeStatements() error {
 	var firstErr error
-	for _, stmt := range []*sql.Stmt{w.files, w.symbols, w.fileFTS, w.symbolFTS} {
-		if stmt != nil {
-			if err := stmt.Close(); err != nil && firstErr == nil { firstErr = err }
+	for _, slot := range []*(*sql.Stmt){&w.files, &w.symbols, &w.fileFTS, &w.symbolFTS} {
+		if *slot != nil {
+			if err := (*slot).Close(); err != nil && firstErr == nil { firstErr = err }
+			*slot = nil
 		}
 	}
 	return firstErr
