@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Apply workspace-root validation to init, update, watch, reindex, MCP startup, and MCP workspace selection.
 - Prevent reindex from deleting an existing index before rejecting an unsafe broad root.
 - Make installers fail clearly when neither a verified release download nor a source build succeeds.
+- Resolve MCP file paths before reading and refuse symlinks whose targets escape the workspace or resolve to credential-like filenames.
 
 
 ## [v1.4.1] - 2026-12-02
