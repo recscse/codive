@@ -206,7 +206,7 @@ func streamExtract(ctx context.Context, rootDir string, files []db.FileRecord, o
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	jobs := make(chan db.FileRecord, workerCount)
-	results := make(chan parseResult, workerCount)
+	results := make(chan parseResult)
 	var workers sync.WaitGroup
 	for i := 0; i < workerCount; i++ {
 		workers.Add(1)
