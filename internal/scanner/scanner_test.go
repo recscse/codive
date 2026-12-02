@@ -287,3 +287,31 @@ func TestScanIncrementalSkipsSniffForUnchangedFiles(t *testing.T) {
 		t.Errorf("unchanged file missing from totals: langs=%v size=%d", res.LanguageCounts, res.TotalSizeBytes)
 	}
 }
+
+
+// Symlinked files are excluded even when their in-workspace names look safe.
+// This prevents a link from bypassing path-based secret exclusions and exposing
+// content stored outside the workspace.
+func TestScannerSkipsSymlinkFiles(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	secretTarget := filepath.Join(outside, "secret.go")
+	if err := os.WriteFile(secretTarget, []byte("package leaked\nconst APIKey = \"do-not-index\"\n"), 0600); err != nil {
+		t.Fatalf("write symlink target: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "safe.go"), []byte("package safe\n"), 0644); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	if err := os.Symlink(secretTarget, filepath.Join(root, "apparently_safe.go")); err != nil {
+		t.Skipf("symlinks unavailable on this platform: %v", err)
+	}
+
+	result, err := Scan(root)
+	if err != nil {
+		t.Fatalf("scan failed: %v", err)
+	}
+	if len(result.Files) != 1 || result.Files[0].Path != "safe.go" {
+		t.Fatalf("expected only safe.go to be indexed, got %+v", result.Files)
+	}
+}

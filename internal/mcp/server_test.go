@@ -113,7 +113,7 @@ func TestMCPServer(t *testing.T) {
 		t.Fatalf("unexpected init error: %v", initResp.Error)
 	}
 
-	// 2. Test tools/list (should now return 10 tools)
+	// 2. Test tools/list (all registered tools must be discoverable)
 	out.Reset()
 	listReq := `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n"
 	if err := server.Serve(strings.NewReader(listReq), &out); err != nil {
@@ -130,6 +130,16 @@ func TestMCPServer(t *testing.T) {
 	}
 	if len(listResp.Result.Tools) != 18 {
 		t.Errorf("expected 18 tools, got %d", len(listResp.Result.Tools))
+	}
+	foundReadSymbol := false
+	for _, tool := range listResp.Result.Tools {
+		if tool.Name == "read_symbol" {
+			foundReadSymbol = true
+			break
+		}
+	}
+	if !foundReadSymbol {
+		t.Error("read_symbol is implemented but missing from tools/list")
 	}
 
 	// Test save_decision and get_decisions
