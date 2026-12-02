@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -258,7 +259,7 @@ func percentile(sortedValues []float64, p float64) float64 {
 	if len(sortedValues) == 0 {
 		return 0
 	}
-	index := int(float64(len(sortedValues)-1) * p)
+	index := int(math.Ceil(float64(len(sortedValues))*p)) - 1
 	return sortedValues[index]
 }
 
