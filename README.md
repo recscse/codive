@@ -177,6 +177,9 @@ When running as an MCP server (`codive serve`), your AI coding agent has access 
 | **`read_file_context`** | `path` *(string)*, `start_line`/`end_line` *(opt)*, `workspace_path` *(opt)* | Reads a file (up to 1,000 lines per call) plus its declared symbol outline, with automatic line-drift verification. |
 | **`save_decision`** | `topic` *(string)*, `summary` *(string)*, `workspace_path` *(opt)* | Stores persistent architectural invariants and decisions in SQLite. |
 | **`get_decisions`** | `topic` *(opt)*, `workspace_path` *(opt)* | Retrieves architectural memory and past decisions matching a topic. |
+| **`find_files`** | `pattern`, `limit` *(opt)*, `workspace_path` *(opt)* | Finds indexed files by path or glob pattern. |
+| **`get_codebase_graph`** | `limit` *(opt)*, `workspace_path` *(opt)* | Returns a bounded snapshot of the indexed code graph. |
+| **`get_execution_flow`** | `node_id`, `depth` *(opt)*, `workspace_path` *(opt)* | Traces a bounded execution path from a graph node. |
 
 ---
 
