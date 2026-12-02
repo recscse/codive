@@ -24,6 +24,7 @@ var readOnlyTools = []string{
 	"get_repo_map", "find_symbol", "find_references", "find_callers", "find_callees",
 	"find_tests_for", "get_file_skeleton", "read_file_context", "read_symbol", "search_code",
 	"pack_feature_context", "blast_radius", "get_git_changes", "get_decisions", "find_files",
+	"get_codebase_graph", "get_execution_flow",
 }
 
 // setupEnv holds everything setup reads from the machine, so tests can point
