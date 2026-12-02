@@ -175,36 +175,114 @@ type RebuildHooks struct {
 	OnGraphStart func()
 }
 
+
+// streamStats summarizes a streaming extraction without retaining file contents.
+type streamStats struct {
+	fileCount   int
+	symbolCount int
+}
+
+// streamExtract parses files with a bounded worker pool and forwards each
+// completed file to a single writer. At most workerCount file payloads can be
+// in flight; the full-text corpus and symbol set are never accumulated in RAM.
+func streamExtract(ctx context.Context, rootDir string, files []db.FileRecord, onFile ProgressFunc, write func(context.Context, db.FileRecord, string, []db.SymbolRecord, []db.SymbolTerms) error) (streamStats, error) {
+	var stats streamStats
+	if len(files) == 0 {
+		return stats, ctx.Err()
+	}
+	workerCount := runtime.GOMAXPROCS(0)
+	if workerCount < 1 { workerCount = 1 }
+	// Each worker can hold one file up to scanner.MaxFileSize. Keep the
+	// aggregate parsing footprint bounded even on high-core-count machines.
+	if workerCount > 8 { workerCount = 8 }
+	if workerCount > len(files) { workerCount = len(files) }
+
+	type parseResult struct {
+		file db.FileRecord
+		content string
+		symbols []db.SymbolRecord
+		terms []db.SymbolTerms
+		ok bool
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan db.FileRecord, workerCount)
+	results := make(chan parseResult, workerCount)
+	var workers sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for {
+				select {
+				case <-workCtx.Done():
+					return
+				case file, ok := <-jobs:
+					if !ok { return }
+					if err := workCtx.Err(); err != nil { return }
+					content, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(file.Path)))
+					if err != nil {
+						select { case results <- parseResult{file:file}: case <-workCtx.Done(): return }
+						continue
+					}
+					syms, terms := ParseFile(file.Path, file.Language, content)
+					parsed := parseResult{file:file, content:string(content), symbols:syms, terms:terms, ok:true}
+					select { case results <- parsed: case <-workCtx.Done(): return }
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for _, file := range files {
+			select { case jobs <- file: case <-workCtx.Done(): return }
+		}
+	}()
+	go func() { workers.Wait(); close(results) }()
+
+	var firstErr error
+	processed := 0
+	for result := range results {
+		processed++
+		if onFile != nil { onFile(processed, len(files), result.file.Path) }
+		if err := workCtx.Err(); err != nil {
+			if firstErr == nil { firstErr = err }
+			cancel()
+			continue
+		}
+		if !result.ok { continue }
+		if err := write(workCtx, result.file, result.content, result.symbols, result.terms); err != nil {
+			if firstErr == nil { firstErr = fmt.Errorf("write indexed file %s: %w", result.file.Path, err) }
+			cancel()
+			continue
+		}
+		stats.fileCount++
+		stats.symbolCount += len(result.symbols)
+	}
+	if firstErr != nil { return stats, firstErr }
+	if err := ctx.Err(); err != nil { return stats, err }
+	return stats, nil
+}
+
 // RebuildWithHooks scans rootDir from scratch and replaces the whole index with the
 // result in one transaction, notifying hooks along the way.
 func RebuildWithHooks(ctx context.Context, database *sql.DB, rootDir string, hooks RebuildHooks) (*RebuildResult, error) {
-	scanRes, err := scanner.Scan(rootDir)
-	if err != nil {
-		return nil, err
-	}
-	if hooks.OnScanComplete != nil {
-		hooks.OnScanComplete(len(scanRes.Files))
-	}
+	scanRes, err := scanner.ScanContext(ctx, rootDir)
+	if err != nil { return nil, err }
+	if hooks.OnScanComplete != nil { hooks.OnScanComplete(len(scanRes.Files)) }
+	if err := ctx.Err(); err != nil { return nil, err }
 
-	ext := Extract(rootDir, scanRes.Files, hooks.OnFileProgress)
+	writer, err := db.BeginIndexReplacement(ctx, database)
+	if err != nil { return nil, err }
+	committed := false
+	defer func() { if !committed { _ = writer.Rollback() } }()
 
-	if hooks.OnCommitStart != nil {
-		hooks.OnCommitStart(len(ext.Symbols), len(ext.FTS))
-	}
-
-	if err := db.ApplyIndexChanges(ctx, database, db.IndexChanges{
-		ReplaceAll:  true,
-		Files:       ext.Files,
-		Symbols:     ext.Symbols,
-		FTS:         ext.FTS,
-		SymbolTerms: ext.SymbolTerms,
-	}); err != nil {
-		return nil, err
-	}
-	if err := db.SetMeta(ctx, database, extractorVersionKey, symbols.ExtractorVersion); err != nil {
-		return nil, err
-	}
-	return &RebuildResult{Scan: scanRes, FileCount: len(ext.Files), SymbolCount: len(ext.Symbols)}, nil
+	stats, err := streamExtract(ctx, rootDir, scanRes.Files, hooks.OnFileProgress, writer.WriteFile)
+	if err != nil { return nil, err }
+	if hooks.OnCommitStart != nil { hooks.OnCommitStart(stats.symbolCount, stats.fileCount) }
+	if err := writer.Commit(ctx, extractorVersionKey, symbols.ExtractorVersion); err != nil { return nil, err }
+	committed = true
+	return &RebuildResult{Scan: scanRes, FileCount: stats.fileCount, SymbolCount: stats.symbolCount}, nil
 }
 
 // Rebuild scans rootDir from scratch and replaces the whole index with the

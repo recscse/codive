@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -193,4 +194,60 @@ func TestExtractProcessesLargeFileList(t *testing.T) {
 	if progress != len(files) {
 		t.Fatalf("progress callbacks = %d, want %d", progress, len(files))
 	}
+}
+
+
+func TestStreamingRebuildCancellationPreservesPreviousIndex(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil { t.Fatal(err) }
+	}
+	write("old.go", "package p\nfunc ExistingSymbol() {}\n")
+	database, err := db.Open(filepath.Join(dir, ".codive", "index.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if _, err := Rebuild(context.Background(), database, dir, nil); err != nil { t.Fatal(err) }
+	write("new.go", "package p\nfunc NewSymbol() {}\n")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err = RebuildWithHooks(ctx, database, dir, RebuildHooks{
+		OnFileProgress: func(processed, total int, path string) { if processed == 1 { cancel() } },
+	})
+	if err == nil || !errors.Is(err, context.Canceled) { t.Fatalf("rebuild error = %v, want context.Canceled", err) }
+
+	oldSymbols, err := db.FindSymbols(context.Background(), database, "ExistingSymbol")
+	if err != nil || len(oldSymbols) != 1 { t.Fatalf("previous index lost: %+v err=%v", oldSymbols, err) }
+	newSymbols, err := db.FindSymbols(context.Background(), database, "NewSymbol")
+	if err != nil || len(newSymbols) != 0 { t.Fatalf("partial symbols published: %+v err=%v", newSymbols, err) }
+	oldHits, err := db.SearchFTS(context.Background(), database, "ExistingSymbol", 5)
+	if err != nil || len(oldHits) != 1 { t.Fatalf("previous FTS lost: %+v err=%v", oldHits, err) }
+}
+
+func TestStreamingRebuildReplacesIndex(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil { t.Fatal(err) }
+	}
+	write("old.go", "package p\nfunc OldOnly() {}\n")
+	database, err := db.Open(filepath.Join(dir, ".codive", "index.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if _, err := Rebuild(context.Background(), database, dir, nil); err != nil { t.Fatal(err) }
+	if err := os.Remove(filepath.Join(dir, "old.go")); err != nil { t.Fatal(err) }
+	write("new.go", "package p\nfunc NewOnly() {}\n")
+	res, err := Rebuild(context.Background(), database, dir, nil)
+	if err != nil { t.Fatal(err) }
+	if res.FileCount != 1 || res.SymbolCount != 1 { t.Fatalf("unexpected counts: %+v", res) }
+	oldSymbols, err := db.FindSymbols(context.Background(), database, "OldOnly")
+	if err != nil || len(oldSymbols) != 0 { t.Fatalf("old symbol survived: %+v err=%v", oldSymbols, err) }
+	newSymbols, err := db.FindSymbols(context.Background(), database, "NewOnly")
+	if err != nil || len(newSymbols) != 1 { t.Fatalf("new symbol missing: %+v err=%v", newSymbols, err) }
+	oldHits, err := db.SearchFTS(context.Background(), database, "OldOnly", 5)
+	if err != nil || len(oldHits) != 0 { t.Fatalf("old FTS survived: %+v err=%v", oldHits, err) }
+	newHits, err := db.SearchFTS(context.Background(), database, "NewOnly", 5)
+	if err != nil || len(newHits) != 1 { t.Fatalf("new FTS missing: %+v err=%v", newHits, err) }
+	version, err := db.GetMeta(context.Background(), database, extractorVersionKey)
+	if err != nil || version != symbols.ExtractorVersion { t.Fatalf("extractor metadata=%q err=%v", version, err) }
 }
