@@ -40,11 +40,10 @@ func ParseFile(relPath, language string, content []byte) ([]db.SymbolRecord, []d
 	return syms, symbols.SearchTerms(language, content, syms)
 }
 
-// Extract reads and parses files in parallel. Worker count and channel buffers are
-// bounded so a large file list cannot also become an unbounded queue of pending
-// file records and parsed results. The returned FTS content is still retained
-// until the caller commits it, so full rebuild memory remains proportional to
-// indexed source size; a streaming transactional writer is a separate follow-up.
+// Extract reads and parses a changed-file set in parallel for incremental updates.
+// Worker count and channel buffers are bounded, but this compatibility helper
+// returns the changed content and symbols to its caller. Full rebuilds use
+// streamExtract below so the entire repository corpus is never accumulated here.
 func Extract(rootDir string, files []db.FileRecord, onFile ProgressFunc) Extracted {
 	out := Extracted{
 		Files: make([]db.FileRecord, 0, len(files)),
@@ -306,10 +305,10 @@ func NeedsReextract(ctx context.Context, database *sql.DB) bool {
 // the MCP server runs it from its background loop, and queries keep being
 // answered from the existing index meanwhile.
 //
-// Several codive processes often serve the same index (one per AI client),
-// and a rebuild holds every file's content in memory while it parses. Only
-// the process that takes the rebuild lock rebuilds; the others report false
-// and keep answering from the index it is replacing.
+// Several codive processes often serve the same index (one per AI client).
+// Full rebuilds stream through a bounded parser pool and one SQLite transaction.
+// Only the process that takes the rebuild lock rebuilds; the others report false
+// and keep answering from the last committed index.
 func RebuildIfOutdated(ctx context.Context, database *sql.DB, rootDir string) (bool, error) {
 	if !NeedsReextract(ctx, database) {
 		return false, nil
