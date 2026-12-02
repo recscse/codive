@@ -71,5 +71,8 @@ jobs:
       - name: Run Go Vet
         run: go vet ./...
 
+      - name: Smoke-test scale benchmark harness
+        run: go run ./scripts/scale_bench -sizes 25 -file-bytes 256 -search-runs 5
+
       - name: Run Unit & Integration Tests
         run: go test -v -count=1 -race ./...
