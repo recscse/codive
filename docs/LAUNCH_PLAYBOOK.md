@@ -1,121 +1,161 @@
-> **Do not publish as written.** Figures in this draft are not backed by a real agent benchmark. Replace them with measured results first.
+# Codive Distribution & Launch Plan
 
-# 🚀 codive Viral Launch Playbook & Community Distribution
+> **Status: internal plan. Do not publish performance claims until the release gates below are met.**
 
-This playbook contains ready-to-publish copy, video storyboards, benchmarks, and community submission templates for launching `codive`.
+## 1. Product position
 
----
+Codive is a local-first codebase context engine and MCP server for AI coding agents. It indexes repository files and symbols into a local SQLite database and exposes focused tools for file discovery, symbol lookup, code search, file skeletons, feature context packs, references, tests, Git changes, and impact exploration.
 
-## 📍 Phase 1: Hacker News ("Show HN")
+The core promise should be specific:
 
-**Title**: 
-`Show HN: codive – Local SQLite + AST context engine for AI agents (much smaller output for diffs and large-file outlines)`
+- Help an agent find relevant code without repeatedly reading whole files.
+- Return bounded, structured context through MCP tools.
+- Keep the index local in `.codive/index.db`.
+- Integrate with existing coding clients rather than replace them.
 
-**URL**: `https://github.com/recscse/codive`
+Do not position Codive as an autonomous coding agent or claim that it always reduces token usage.
 
-**Text Post**:
-```markdown
-Hey HN,
+## 2. What is implemented today
 
-We built codive because we noticed a massive inefficiency in how AI coding assistants (Claude Code, Cursor, Windsurf, Antigravity) explore codebases:
+### MCP tool surface
 
-When an agent needs to locate a function or understand an architecture, its default behavior is brute-force `grep` or reading entire 2,000-line files. A single keyword search frequently dumps 300 lines of noise into the context window (burning 3,000–8,000 tokens). Because LLMs re-send the full transcript on every turn, you pay for that noise on every subsequent turn.
+The server exposes 18 tools:
 
-`codive` is a single compiled Go binary that runs a local-first Model Context Protocol (MCP) server backed by SQLite (WAL mode):
+- Discovery and context: `find_files`, `get_repo_map`, `get_file_skeleton`, `pack_feature_context`, `read_file_context`, `read_symbol`
+- Search and relationships: `search_code`, `find_symbol`, `find_references`, `find_callers`, `find_callees`, `find_tests_for`, `blast_radius`
+- Repository and graph context: `get_git_changes`, `get_codebase_graph`, `get_execution_flow`
+- Persistent project memory: `save_decision`, `get_decisions`
 
-1. **Sub-millisecond AST Indexing**: Extracts functions, types, and interfaces across Go, TypeScript/JS, Python, and Rust.
-2. **Code Skeletonizer (`get_file_skeleton`)**: Strips function bodies to `{ /* L45-L92 */ }`, turning a 5,000-token file into a 50-token skeleton.
-3. **One-Shot Feature Packer (`pack_feature_context`)**: Given a keyword like "auth", bundles related data models, endpoints, test suites, and skeletons in 1 single turn (250 tokens vs 8,000 tokens).
-4. **Call Graph Impact & Blast Radius (`find_callers`, `blast_radius`)**: Tells the agent what breaks before it modifies a signature.
-5. **Real-time Savings Counter (`codive stats`)**: Shows exactly how many tokens and dollars your repo saved.
+### Client setup targets
 
-It requires zero cloud accounts, zero telemetry, and zero Docker containers.
+The setup command contains configuration targets for Claude Code, Cursor, VS Code Copilot agent mode, Claude Desktop, Windsurf, Gemini CLI, Google Antigravity, Cline, Roo Code, and Codex CLI. Unit tests cover configuration formats and preservation of existing settings. Treat these as configured targets, not as a claim that every client/version has passed an end-to-end smoke test. Continue to maintain a tested compatibility matrix.
 
-Quick install:
-- Mac/Linux: `curl -fsSL https://recscse.github.io/codive/install.sh | bash && codive setup`
-- Windows: `irm https://recscse.github.io/codive/install.ps1 | iex; codive setup`
+### Binary distribution
 
-Repo: https://github.com/recscse/codive
+The release workflow is configured to build:
 
-We'd love your feedback on the architecture, index format, and multi-language parsers!
-```
+| Platform | Architectures |
+|---|---|
+| Windows | amd64 |
+| macOS | amd64, arm64 |
+| Linux | amd64, arm64 |
 
----
+It attaches SHA-256 files and a consolidated checksum list. The public install scripts must verify the matching checksum before extracting a release archive and must fail clearly if neither a verified download nor a source build succeeds.
 
-## 🐦 Phase 2: Twitter / X Launch Thread & 15-Second Split Screen
+## 3. Evidence and claims policy
 
-### Tweet 1 (The Hook):
-> AI coding assistants read whole files and raw diffs just to find one function. 💸
+The current benchmark report is a self-run output-size comparison on one repository, on one Windows workstation. It estimates tokens as characters divided by four. It does not measure full AI-agent sessions, model billing, task completion quality, or performance across arbitrary monorepos.
+
+The current report records:
+- A large 38-file Git diff case: 36,661 estimated tokens for raw diff versus 1,906 for Codive's summary.
+- A 2,088-line file outline: 16,956 estimated tokens for the full file versus 755 for the outline.
+- A reference-search case where Codive output was 40.8% larger than `git grep`.
+
+These are useful examples, not universal savings guarantees. Never use the aggregate 92.4% result as a headline without explaining that two large cases dominate it and one reference-search case is worse.
+
+Do not publish claims such as:
+- "95% fewer tokens on every task"
+- "sub-millisecond indexing"
+- "2-second end-to-end agent tasks"
+- "works perfectly on every monorepo"
+- "complete call graphs for every language"
+
+The current code's call-graph and caller/callee analysis is strongest for Go. Other language parsers provide symbol extraction, but relationship coverage must be described accurately and tested per language.
+
+## 4. Release gates — complete these before public promotion
+
+### Gate A: reliability and security
+
+- [ ] CI passes on Linux, macOS, and Windows.
+- [ ] Symlinked files cannot escape the workspace during indexing.
+- [ ] Home and filesystem-root indexing is refused by default.
+- [ ] Secret-like files and configured ignore rules are excluded.
+- [ ] Release archives are checksum-verified by every installer.
+- [ ] Install, upgrade, setup, undo, and uninstall/recovery paths are tested on clean machines.
+- [ ] MCP `initialize`, `tools/list`, and `tools/call` work with at least one real client on each supported OS.
+- [ ] Tool errors are actionable; no MCP protocol output is polluted by CLI logs.
+
+### Gate B: large-repository performance
+
+Build a reproducible benchmark suite with repositories or generated fixtures at several scales (for example 10k, 50k, and 100k indexable files). Record actual values rather than choosing target numbers in advance:
+
+- First index duration and files/second.
+- Peak resident memory during scan, parse, graph build, and database commit.
+- CPU use and database size.
+- No-change rescan duration.
+- Incremental update duration for a small edit.
+- Search, symbol lookup, reference lookup, repo-map, and context-pack latency.
+- Startup time and memory with one MCP client and with several clients sharing the daemon.
+
+The most important remaining architectural task is a streaming transactional rebuild: the current rebuild retains the final full-text content payload in memory until the database transaction commits. Bounded worker queues help, but do not remove that aggregate memory cost. Benchmark before and after a streaming writer.
+
+### Gate C: coding-agent task validation
+
+Use a fixed set of real repository tasks: find an implementation, trace a request path, locate tests, explain a change, and identify impacted callers. Run each task with and without Codive in the same client/model/settings. Record:
+
+- Whether the agent found the correct files and definitions.
+- Tool calls and retries.
+- Input/output tokens from the model provider, where available.
+- Wall-clock completion time.
+- Whether the resulting code change passed tests.
+
+Publish raw scripts, task prompts, repository revisions, and results. Separate measured facts from estimates.
+
+## 5. Distribution sequence
+
+### Phase 1 — private alpha
+
+Invite 5–10 developers who use different supported coding clients. Give them a short checklist:
+
+1. Install Codive from a release or with `go install`.
+2. Run `codive setup` from a repository.
+3. Restart the coding client and confirm the Codive tools appear.
+4. Ask the agent to find a known function, read its definition, locate its tests, and explain callers.
+5. Run `codive status` and report indexing time, memory, and any errors.
+
+Collect feedback through GitHub Issues. Do not add telemetry by default; ask testers to share logs or benchmark outputs explicitly.
+
+### Phase 2 — public beta
+
+Publish a tagged GitHub Release only after the release gates pass. Make the README the single source of truth for installation, supported platforms, client setup, troubleshooting, and current limitations.
+
+Add:
+- A 2–3 minute screen recording showing the actual MCP interaction.
+- A small sample repository and repeatable demo task.
+- A troubleshooting guide for PATH, MCP configuration, indexing, and stale indexes.
+- A clear issue template asking for OS, Codive version, client/version, repository scale, and relevant logs.
+
+### Phase 3 — community distribution
+
+Start with one high-signal post per community, not a mass campaign:
+
+1. Hacker News: a technical Show HN post with a short demo, architecture, limitations, and reproducible benchmark.
+2. Reddit: separate technical posts for communities where MCP and coding-agent tooling are relevant; disclose that Codive is your project.
+3. GitHub: publish a release note and pin the setup/quickstart instructions.
+4. MCP directories and curated lists: submit only after the install and client compatibility paths are verified.
+5. Social/video: short screen capture showing one real task, the tool calls, and the resulting code navigation.
+
+Ask for concrete feedback ("Which tool gave a wrong or incomplete result?") rather than generic stars or promotion.
+
+## 6. Honest launch copy
+
+Use this only after the public-beta gates pass:
+
+> **Codive is a local-first MCP codebase context engine for AI coding agents.** It indexes repository files and symbols into a local SQLite database and gives agents focused tools for code search, symbol reading, repository maps, feature context, references, and change impact. It works alongside your coding assistant rather than replacing it.
 >
-> We built **codive** — an open-source MCP engine that indexes AST symbols in SQLite and answers with just the part that matters.
->
-> ⚡ 95% smaller output on git diffs and on big-file outlines (our benchmark, one repo)  
-> ⏱️ Simple lookups: about the same as grep  
-> 🔒 100% local (zero telemetry)
->
-> 👇 Demo & install in thread
+> Install it, run `codive setup`, and connect it to your MCP-compatible coding client. We are looking for developers to test it on real repositories and report where indexing, search, or code relationships are incomplete.
 
-### Video Storyboard (15-Second Split-Screen MP4 / GIF):
-- **Left Screen (Standard AI)**:
-  - Agent runs `list_dir` ➔ `grep_search` ➔ `grep_search` ➔ `view_file`
-  - 25 seconds of spinning loading bar, 12,500 tokens burned.
-- **Right Screen (codive-Powered Agent)**:
-  - Agent runs `codive:pack_feature_context("auth")`
-  - 2.1 seconds, 240 tokens, targeted edit applied on Turn 1!
-- **Bottom Banner**: `codive setup: Universal 1-Click MCP Auto-Configurator`
+Link to the benchmark report with its one-repository and estimated-token limitations stated clearly.
 
-### Tweet 2 (Features):
-> What makes codive different:
->
-> 1️⃣ `pack_feature_context`: 1-shot bundles routes + models + tests  
-> 2️⃣ `get_file_skeleton`: Strips function bodies (50-token skeletons)  
-> 3️⃣ `blast_radius`: Analyzes what breaks before you refactor  
-> 4️⃣ `codive map --web`: Interactive 3D/2D visual architecture graph
+## 7. Success metrics
 
-### Tweet 3 (Install):
-> Try it on your monorepo right now:
->
-> ```bash
-> # Mac / Linux
-> curl -fsSL https://recscse.github.io/codive/install.sh | bash && codive setup
-> 
-> # Windows
-> irm https://recscse.github.io/codive/install.ps1 | iex; codive setup
-> ```
-> GitHub: https://github.com/recscse/codive
+Track outcomes that indicate the product works:
 
----
+- Successful fresh installs by OS.
+- Successful MCP handshakes and tool discovery by client.
+- First-index completion rate and peak memory by repository size.
+- No-change and incremental sync performance.
+- Tool success/error rate and agent task success.
+- Reproducible bug reports fixed per release.
 
-## 💬 Phase 3: Reddit Technical Deep Dives
-
-### Subreddit: `r/ClaudeAI` & `r/Cursor`
-**Title**: `A local AST + SQLite MCP indexer for coding agents: what we measured (codive)`
-
-**Post**:
-> We compared command output sizes on one repository (see docs/BENCHMARK_REPORT.md). We have not yet measured full agent sessions.
-> 
-> We built `codive` (Go + SQLite + MCP) to act as a structured AST layer:
-> - Instead of grep, Claude calls `find_symbol` or `pack_feature_context`.
-> - Instead of dumping 2,000 lines of code, Claude calls `get_file_skeleton` to read the signatures and target only lines 45–90.
-> - Measured: git diff 36,661 to 1,906 tokens; 2,088-line file outline 16,956 to 755 tokens.
-> 
-> It's open source and installs with `codive setup`. Detailed benchmarks and architecture: [GitHub link]
-
-### Subreddit: `r/LocalLLaMA`
-**Title**: `Making 8B/14B local models code effectively on 50k-line repos without overflowing context limits`
-
-**Post**:
-> When using local models (DeepSeek-Coder, Qwen 2.5 Coder, Llama 3) via Continue or Ollama, small context windows (8k–32k) fill up instantly if the agent uses grep.
-> 
-> `codive` provides token-budgeted repo maps (`token_budget: 2500`) and function skeletons so local models can navigate large codebases without context degradation or hallucinations.
-
----
-
-## 📦 Phase 4: MCP Registry Submissions
-
-### 1. Anthropic Official MCP Servers & `awesome-mcp-servers`
-- **Name**: `codive`
-- **Category**: Code Search, Indexing & Development Tools
-- **Description**: Fast, local-first AST symbol indexer and Model Context Protocol (MCP) server that returns much smaller context for diffs and large files.
-- **Repository**: `https://github.com/recscse/codive`
-- **Supported Clients**: Claude Desktop, Cursor, Google Antigravity, VS Code / Continue / Cline, Windsurf.
+GitHub stars, views, and downloads are useful reach indicators, not proof of product quality.
