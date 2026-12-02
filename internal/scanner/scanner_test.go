@@ -288,7 +288,6 @@ func TestScanIncrementalSkipsSniffForUnchangedFiles(t *testing.T) {
 	}
 }
 
-
 // Symlinked files are excluded even when their in-workspace names look safe.
 // This prevents a link from bypassing path-based secret exclusions and exposing
 // content stored outside the workspace.

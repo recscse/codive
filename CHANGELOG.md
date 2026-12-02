@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Exclude symlinked files from indexing so links cannot bypass path-based credential exclusions or expose files outside the workspace.
-- Register the implemented `read_symbol` capability in MCP tool discovery and assert that clients can discover it.
+- Add an explicit MCP discovery regression assertion for the existing `read_symbol` tool.
 
 ## [v1.4.0] - 2026-11-17
 
