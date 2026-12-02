@@ -40,7 +40,11 @@ func ParseFile(relPath, language string, content []byte) ([]db.SymbolRecord, []d
 	return syms, symbols.SearchTerms(language, content, syms)
 }
 
-// Extract reads and parses files in parallel.
+// Extract reads and parses files in parallel. Worker count and channel buffers are
+// bounded so a large file list cannot also become an unbounded queue of pending
+// file records and parsed results. The returned FTS content is still retained
+// until the caller commits it, so full rebuild memory remains proportional to
+// indexed source size; a streaming transactional writer is a separate follow-up.
 func Extract(rootDir string, files []db.FileRecord, onFile ProgressFunc) Extracted {
 	out := Extracted{
 		Files: make([]db.FileRecord, 0, len(files)),
@@ -50,12 +54,12 @@ func Extract(rootDir string, files []db.FileRecord, onFile ProgressFunc) Extract
 		return out
 	}
 
-	numWorkers := runtime.NumCPU() * 2
-	if numWorkers < 4 {
-		numWorkers = 4
+	numWorkers := runtime.GOMAXPROCS(0)
+	if numWorkers < 2 {
+		numWorkers = 2
 	}
-	if numWorkers > 32 {
-		numWorkers = 32
+	if numWorkers > 16 {
+		numWorkers = 16
 	}
 	if numWorkers > len(files) {
 		numWorkers = len(files)
@@ -69,8 +73,8 @@ func Extract(rootDir string, files []db.FileRecord, onFile ProgressFunc) Extract
 		terms   []db.SymbolTerms
 	}
 
-	fileChan := make(chan db.FileRecord, len(files))
-	resultChan := make(chan parseResult, len(files))
+	fileChan := make(chan db.FileRecord, numWorkers)
+	resultChan := make(chan parseResult, numWorkers)
 
 	var wg sync.WaitGroup
 	for w := 0; w < numWorkers; w++ {
@@ -88,10 +92,12 @@ func Extract(rootDir string, files []db.FileRecord, onFile ProgressFunc) Extract
 			}
 		}()
 	}
-	for _, f := range files {
-		fileChan <- f
-	}
-	close(fileChan)
+	go func() {
+		defer close(fileChan)
+		for _, f := range files {
+			fileChan <- f
+		}
+	}()
 	go func() {
 		wg.Wait()
 		close(resultChan)

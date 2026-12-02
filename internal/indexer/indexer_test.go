@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -163,5 +164,33 @@ func TestRebuildIfOutdated(t *testing.T) {
 	syms, _ := db.FindSymbolsByName(ctx, database, "M")
 	if len(syms) != 1 || syms[0].Signature != "func (s *S) M()" {
 		t.Errorf("stale signature survived the rebuild: %+v", syms)
+	}
+}
+
+
+// Extract keeps its work queues bounded while processing a large file list.
+func TestExtractProcessesLargeFileList(t *testing.T) {
+	dir := t.TempDir()
+	files := make([]db.FileRecord, 256)
+	for i := range files {
+		name := filepath.Join(dir, fmt.Sprintf("file_%03d.go", i))
+		content := []byte(fmt.Sprintf("package p\nfunc Symbol%03d() {}\n", i))
+		if err := os.WriteFile(name, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files[i] = db.FileRecord{Path: filepath.Base(name), Language: "Go"}
+	}
+	progress := 0
+	got := Extract(dir, files, func(processed, total int, path string) {
+		progress++
+		if total != len(files) || processed < 1 || processed > total || path == "" {
+			t.Errorf("invalid progress callback: processed=%d total=%d path=%q", processed, total, path)
+		}
+	})
+	if len(got.Files) != len(files) || len(got.FTS) != len(files) {
+		t.Fatalf("Extract returned %d files and %d FTS rows, want %d", len(got.Files), len(got.FTS), len(files))
+	}
+	if progress != len(files) {
+		t.Fatalf("progress callbacks = %d, want %d", progress, len(files))
 	}
 }
