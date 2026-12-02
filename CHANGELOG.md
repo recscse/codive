@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.4.2] - 2026-12-02
+
+### Added
+- Refuse filesystem-root and home-directory indexing by default, with an explicit `CODIVE_ALLOW_BROAD_ROOT=1` override.
+- Bound parallel parsing workers and in-flight queues during indexing.
+- Verify release archive SHA-256 checksums in Unix and Windows installers.
+- Add installer syntax and mirrored-copy checks to CI.
+- Document all 18 MCP tools and an evidence-based distribution and validation plan.
+
+### Fixed
+- Apply workspace-root validation to init, update, watch, reindex, MCP startup, and MCP workspace selection.
+- Prevent reindex from deleting an existing index before rejecting an unsafe broad root.
+- Make installers fail clearly when neither a verified release download nor a source build succeeds.
+
+
 ## [v1.4.1] - 2026-12-02
 
 ### Fixed

@@ -60,7 +60,7 @@ Running `codive init` or `codive serve` produces three deterministic local asset
 
 ---
 
-## 📊 Benchmarks & Token Cost Savings
+## 📊 Benchmarks & Output-Size Measurements
 
 Output-size measurements on this repo, including the cases where `git grep` wins, are in [the benchmark report](docs/BENCHMARK_REPORT.md). They compare tool output, not agent results on real tasks.
 
