@@ -68,6 +68,12 @@ jobs:
             }
           }
 
+      - name: Validate scale benchmark harness
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m py_compile benchmarks/scale.py
+          python3 benchmarks/scale.py --help >/dev/null
+
       - name: Run Go Vet
         run: go vet ./...
 
