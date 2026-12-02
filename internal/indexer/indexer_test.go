@@ -251,3 +251,35 @@ func TestStreamingRebuildReplacesIndex(t *testing.T) {
 	version, err := db.GetMeta(context.Background(), database, extractorVersionKey)
 	if err != nil || version == "" { t.Fatalf("extractor metadata missing: value=%q err=%v", version, err) }
 }
+
+
+// WAL readers continue to see the previous committed index while the new
+// index is being streamed, then see the replacement after the writer commits.
+func TestStreamingRebuildKeepsOldIndexVisibleUntilCommit(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "old.go"), []byte("package p\\nfunc OldVisible() {}\\n"), 0o644); err != nil { t.Fatal(err) }
+	database, err := db.Open(filepath.Join(dir, ".codive", "index.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if _, err := Rebuild(context.Background(), database, dir, nil); err != nil { t.Fatal(err) }
+
+	writer, err := db.BeginIndexReplacement(context.Background(), database)
+	if err != nil { t.Fatal(err) }
+	defer writer.Rollback()
+	now := time.Now().UTC()
+	file := db.FileRecord{Path:"new.go", Language:"Go", SizeBytes:32, ContentHash:"new-hash", LastModified:now, LastIndexed:now}
+	symbol := db.SymbolRecord{FilePath:"new.go", Name:"NewVisible", Kind:"function", Signature:"func NewVisible()", LineNumber:2}
+	terms := db.SymbolTerms{FilePath:"new.go", Name:"NewVisible", Kind:"function", LineNumber:2, NameTerms:"new visible"}
+	if err := writer.WriteFile(context.Background(), file, "package p\\nfunc NewVisible() {}\\n", []db.SymbolRecord{symbol}, []db.SymbolTerms{terms}); err != nil { t.Fatal(err) }
+
+	oldBeforeCommit, err := db.FindSymbols(context.Background(), database, "OldVisible")
+	if err != nil || len(oldBeforeCommit) != 1 { t.Fatalf("old committed index not visible during rebuild: %+v err=%v", oldBeforeCommit, err) }
+	newBeforeCommit, err := db.FindSymbols(context.Background(), database, "NewVisible")
+	if err != nil || len(newBeforeCommit) != 0 { t.Fatalf("uncommitted replacement leaked to readers: %+v err=%v", newBeforeCommit, err) }
+
+	if err := writer.Commit(context.Background(), extractorVersionKey, "stream-test"); err != nil { t.Fatal(err) }
+	oldAfterCommit, err := db.FindSymbols(context.Background(), database, "OldVisible")
+	if err != nil || len(oldAfterCommit) != 0 { t.Fatalf("old index still visible after commit: %+v err=%v", oldAfterCommit, err) }
+	newAfterCommit, err := db.FindSymbols(context.Background(), database, "NewVisible")
+	if err != nil || len(newAfterCommit) != 1 { t.Fatalf("new index not visible after commit: %+v err=%v", newAfterCommit, err) }
+}

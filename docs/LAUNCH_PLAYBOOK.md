@@ -87,7 +87,7 @@ Build a reproducible benchmark suite with repositories or generated fixtures at 
 - Search, symbol lookup, reference lookup, repo-map, and context-pack latency.
 - Startup time and memory with one MCP client and with several clients sharing the daemon.
 
-The most important remaining architectural task is a streaming transactional rebuild: the current rebuild retains the final full-text content payload in memory until the database transaction commits. Bounded worker queues help, but do not remove that aggregate memory cost. Benchmark before and after a streaming writer.
+A streaming transactional rebuild is now implemented on the active feature branch: files are parsed through a bounded worker pool and written one at a time into a SQLite replacement transaction. The previous committed index remains visible to readers until commit, and cancellation/write errors roll back. This removes the full source-text and all-symbol accumulation from the Go heap; the scanner still retains file metadata for the traversal, and the Go call-graph build has its own memory profile. Benchmark both before calling large-monorepo performance production-ready.
 
 ### Gate C: coding-agent task validation
 

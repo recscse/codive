@@ -50,6 +50,7 @@ Running `codive init` or `codive serve` produces three deterministic local asset
 ## 🚀 Key Features
 
 - **⚡ Local Queries**: Local SQLite with Write-Ahead Logging (`WAL`), `synchronous = NORMAL`, and `busy_timeout = 10000ms` serves symbol lookups locally.
+- **🌊 Streaming Full Rebuilds**: Full indexing parses files through a bounded worker pool and writes each completed file into one SQLite transaction. Existing readers keep seeing the last committed index until the replacement is ready; cancellation or a write failure rolls it back.
 - **🦴 Token-Compressed Skeletons (`get_file_skeleton`)**: Replaces function and method bodies with `{ /* L45-L92 */ }` line references, reducing token consumption while preserving structural awareness.
 - **📦 1-Shot Feature Bundling (`pack_feature_context`)**: Aggregates route handlers, data models, skeletons, and test suites matching a feature in a single query turn. Powered by **Subword Intent Decomposition** (finds `VerifyCredentials` from `"login"`) and **Karpathy's Attention U-Curve** (interfaces at the top, active tests and functions at the bottom).
 - **🗺️ Proportional Architecture Maps (`get_repo_map`)**: Employs two-pass proportional tree budgeting so all modules (including late-alphabet folders like `services/`, `utils/`, `web/`) are guaranteed representation without truncation.
