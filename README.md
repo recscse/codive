@@ -65,6 +65,8 @@ Running `codive init` or `codive serve` produces three deterministic local asset
 
 Output-size measurements on this repo, including the cases where `git grep` wins, are in [the benchmark report](docs/BENCHMARK_REPORT.md). They compare tool output, not agent results on real tasks.
 
+For reproducible 10k/50k/100k-file indexing, incremental-sync, SQLite search-latency, database-size, and Go-heap measurements, see [the large-repository scale benchmark](docs/SCALE_BENCHMARKS.md). No scale figures are claimed until the harness has been run and the environment recorded.
+
 ---
 
 ## 🌐 Supported Languages & Symbol Extractors

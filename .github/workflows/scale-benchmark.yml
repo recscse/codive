@@ -1,0 +1,70 @@
+name: Large-repository scale benchmark
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'scripts/scale_bench/**'
+      - 'internal/indexer/**'
+      - 'internal/scanner/**'
+      - 'internal/db/**'
+      - '.github/workflows/scale-benchmark.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: 'Comma-separated source file counts'
+        required: true
+        default: '10000,50000,100000'
+      file_bytes:
+        description: 'Target bytes per synthetic source file'
+        required: true
+        default: '1024'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Benchmark on Ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+
+      - name: Record benchmark environment
+        shell: bash
+        run: |
+          {
+            echo "## Benchmark environment"
+            echo "Go: $(go version)"
+            echo "OS: $(uname -a)"
+            echo "Disk: $(df -h . | tail -1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run 10k, 50k and 100k repository benchmarks
+        shell: bash
+        env:
+          BENCH_SIZES: ${{ github.event.inputs.sizes || '10000,50000,100000' }}
+          FILE_BYTES: ${{ github.event.inputs.file_bytes || '1024' }}
+        run: |
+          go run ./scripts/scale_bench \
+            -sizes "$BENCH_SIZES" \
+            -file-bytes "$FILE_BYTES" \
+            -search-runs 25 \
+            -output scale-benchmark.json
+
+      - name: Publish benchmark results
+        if: always() && hashFiles('scale-benchmark.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: codive-scale-benchmark-${{ github.run_id }}
+          path: scale-benchmark.json
+          if-no-files-found: error
+          retention-days: 90
