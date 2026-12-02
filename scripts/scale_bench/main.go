@@ -239,7 +239,14 @@ func fixtureSource(index, targetBytes int) string {
 	for padding > 0 {
 		line := "# codive benchmark filler xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
 		if len(line) > padding {
-			line = "#" + strings.Repeat("x", padding-2) + "\n"
+			switch padding {
+			case 1:
+				line = "#"
+			case 2:
+				line = "#\n"
+			default:
+				line = "#" + strings.Repeat("x", padding-2) + "\n"
+			}
 		}
 		base += line
 		padding = targetBytes - len(base)
