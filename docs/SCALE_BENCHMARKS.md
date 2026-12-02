@@ -6,29 +6,29 @@ Codive's large-repository benchmark generates deterministic Python source fixtur
 
 From the repository root:
 
-\`\`\`sh
+```sh
 go run ./scripts/scale_bench -sizes 10000,50000,100000 -file-bytes 1024 -search-runs 25 -output scale-benchmark.json
-\`\`\`
+```
 
 For a quick smoke run:
 
-\`\`\`sh
+```sh
 go run ./scripts/scale_bench -sizes 1000 -file-bytes 512 -search-runs 5
-\`\`\`
+```
 
-The default run generates 10k, 50k, and 100k files at approximately 1 KiB each. It writes fixtures to temporary directories and removes them after each size. The index is kept inside each fixture's \`.codive\` directory and is also removed at the end.
+The default run generates 10k, 50k, and 100k files at approximately 1 KiB each. It writes fixtures to temporary directories and removes them after each size. The index is kept inside each fixture's `.codive` directory and is also removed at the end.
 
 ## Metrics
 
 Each JSON result includes:
 
-- \`full_rebuild_ms\`: elapsed time for scanner traversal, parsing, and the atomic streaming SQLite rebuild.
-- \`peak_heap_alloc_bytes\` and \`peak_heap_sys_bytes\`: highest Go heap values sampled every 5 ms during the full rebuild. These are Go runtime heap measurements, **not process RSS**.
-- \`incremental_sync_ms\`: elapsed time to scan the complete fixture and apply modifications to 1% of files.
-- \`incremental_changed_files\`: the number of changed file records reported by the scanner.
-- \`search_median_ms\` and \`search_p95_ms\`: warm FTS query latency over the requested sample count. Each query returns at most 20 paths matching \`codivebenchmark\`.
-- \`database_bytes\`: main SQLite database size after a WAL truncate checkpoint; excludes transient WAL/SHM files.
-- \`indexed_files\`, \`indexed_symbols\`, and \`source_bytes\`: correctness and fixture-size counters.
+- `full_rebuild_ms`: elapsed time for scanner traversal, parsing, and the atomic streaming SQLite rebuild.
+- `peak_heap_alloc_bytes` and `peak_heap_sys_bytes`: highest Go heap values sampled every 5 ms during the full rebuild. These are Go runtime heap measurements, **not process RSS**.
+- `incremental_sync_ms`: elapsed time to scan the complete fixture and apply modifications to 1% of files.
+- `incremental_changed_files`: the number of changed file records reported by the scanner.
+- `search_median_ms` and `search_p95_ms`: warm FTS query latency over the requested sample count. Each query returns at most 20 paths matching `codivebenchmark`.
+- `database_bytes`: main SQLite database size after a WAL truncate checkpoint; excludes transient WAL/SHM files.
+- `indexed_files`, `indexed_symbols`, and `source_bytes`: correctness and fixture-size counters.
 
 The harness fails if the full rebuild does not index the exact requested file count. It does not silently convert failed indexing into a performance result.
 
