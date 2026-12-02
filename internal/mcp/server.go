@@ -24,6 +24,7 @@ import (
 	"github.com/recscse/codive/internal/ranker"
 	"github.com/recscse/codive/internal/scanner"
 	"github.com/recscse/codive/internal/symbols"
+	"github.com/recscse/codive/internal/workspace"
 )
 
 // JSONRPCRequest represents an incoming JSON-RPC 2.0 message.
@@ -285,6 +286,10 @@ func (s *Server) getDBForPath(targetPath string) (*sql.DB, string, error) {
 				searchDir = cwd
 			}
 		}
+	}
+
+	if err := workspace.ValidateIndexRoot(searchDir); err != nil {
+		return nil, searchDir, err
 	}
 
 	// Traverse upwards looking for nearest .codive/index.db

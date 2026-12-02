@@ -106,11 +106,13 @@ go install github.com/recscse/codive@latest
 ## ⚡ Quickstart
 
 ### 1. Initialize Index
-Navigate to any Git repository and run:
+Navigate to a repository directory and run:
 ```bash
 cd /path/to/project
 codive init
 ```
+
+For safety, `codive init`, `update`, and MCP workspace selection refuse to index a filesystem root or your home directory by default. If you intentionally need to index one of those broad locations, set `CODIVE_ALLOW_BROAD_ROOT=1` for that process.
 ```text
 Indexing Codebase [████████████████████████████] 100% (171/171 files in 0.11s | 1,533 files/s) - Symbols & AST extracted
 

@@ -14,6 +14,7 @@ import (
 	"github.com/recscse/codive/internal/graph"
 	"github.com/recscse/codive/internal/indexer"
 	"github.com/recscse/codive/internal/ui"
+	"github.com/recscse/codive/internal/workspace"
 )
 
 // formatBytes converts byte count to human-readable format.
@@ -60,6 +61,9 @@ func indexRepositoryWithHooks(absDir string, hooks indexer.RebuildHooks) (*Index
 // (graph.EnsureFresh), so the silent auto-index behind `serve` leaves it out:
 // an AI client waits for its first reply, and gives up after a while.
 func indexRepositoryOpts(absDir string, hooks indexer.RebuildHooks, withGraph bool) (*IndexResult, error) {
+	if err := workspace.ValidateIndexRoot(absDir); err != nil {
+		return nil, err
+	}
 	startTime := time.Now()
 
 	dbPath := filepath.Join(absDir, ".codive", "index.db")

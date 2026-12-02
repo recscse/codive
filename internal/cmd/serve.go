@@ -28,6 +28,9 @@ import (
 // can't be reached, or CODIVE_STANDALONE=1, it serves on its own instead.
 func RunServe(targetDir string, version string) error {
 	root := workspace.Resolve(targetDir)
+	if err := workspace.ValidateIndexRoot(root); err != nil {
+		return err
+	}
 	if os.Getenv("CODIVE_STANDALONE") == "1" {
 		return runServeStandalone(root, version)
 	}
