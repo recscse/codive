@@ -332,6 +332,12 @@ func (s *Server) getDBForPath(targetPath string) (*sql.DB, string, error) {
 		}
 	}
 
+	if resolvedDir != "" {
+		if err := workspace.ValidateIndexRoot(resolvedDir); err != nil {
+			return nil, resolvedDir, err
+		}
+	}
+
 	absPath := resolvedDir
 	if cached, ok := s.pool.get(absPath); ok {
 		return cached, absPath, nil
