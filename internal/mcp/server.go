@@ -914,7 +914,6 @@ func (s *Server) handleRequest(ctx context.Context, req JSONRPCRequest) *JSONRPC
 			Result: map[string]any{
 				"tools": tools,
 			},
-			readSymbolTool,
 		}
 
 	case "tools/call":
