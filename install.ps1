@@ -1,62 +1,91 @@
-# codive Universal Installer for Windows PowerShell
-# Usage: irm https://recscse.github.io/codive/install.ps1 | iex; codive setup
+# codive installer for Windows PowerShell.
+# Usage: irm https://recscse.github.io/codive/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Write-Host "[codive] Installing Developer Context Engine for Windows..." -ForegroundColor Green
+Write-Host "[codive] Installing the local-first code context engine..." -ForegroundColor Green
 
-$InstallDir = "$env:LOCALAPPDATA\codive\bin"
-if (!(Test-Path $InstallDir)) {
-    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-}
-
+$InstallDir = Join-Path $env:LOCALAPPDATA "codive\bin"
+New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $TargetBin = Join-Path $InstallDir "codive.exe"
+$TempDir = Join-Path $env:TEMP ("codive-install-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 $Installed = $false
 
-# 1. Try downloading pre-compiled binary from GitHub Releases
 try {
-    # Asset names include the version, so find the latest release's tag first.
-    $Tag = (Invoke-RestMethod -Uri "https://api.github.com/repos/recscse/codive/releases/latest" -UseBasicParsing).tag_name
-    $AssetName = "codive_${Tag}_windows_amd64.zip"
-    $DownloadUrl = "https://github.com/recscse/codive/releases/download/$Tag/$AssetName"
-    $ZipPath = Join-Path $env:TEMP $AssetName
-    Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
-    Expand-Archive -Path $ZipPath -DestinationPath $InstallDir -Force
-    Remove-Item $ZipPath -Force
-    $Installed = $true
-} catch {
-    # Fallback to Go compilation
-}
+    # Download and verify the exact release asset before extracting it.
+    try {
+        $Tag = (Invoke-RestMethod -Uri "https://api.github.com/repos/recscse/codive/releases/latest" -UseBasicParsing).tag_name
+        if ([string]::IsNullOrWhiteSpace($Tag)) { throw "GitHub returned no latest release tag." }
+        $AssetName = "codive_${Tag}_windows_amd64.zip"
+        $DownloadUrl = "https://github.com/recscse/codive/releases/download/$Tag/$AssetName"
+        $ZipPath = Join-Path $TempDir $AssetName
+        $HashPath = Join-Path $TempDir "$AssetName.sha256"
 
-# 2. Fallback: If go is installed, build from source
-if (-not $Installed -and (Get-Command go -ErrorAction SilentlyContinue)) {
-    Write-Host "[codive] Compiling with Go..." -ForegroundColor Green
-    go install github.com/recscse/codive@latest
-    $Gopath = go env GOPATH
-    $GoBin = Join-Path $Gopath "bin\codive.exe"
-    if (Test-Path $GoBin) {
-        Copy-Item $GoBin $TargetBin -Force
+        Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
+        Invoke-WebRequest -Uri "$DownloadUrl.sha256" -OutFile $HashPath -UseBasicParsing
+
+        $Expected = ((Get-Content -Raw $HashPath).Trim() -split '\s+')[0].ToLowerInvariant()
+        $Actual = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($Expected) -or $Expected -ne $Actual) {
+            throw "SHA-256 checksum verification failed for $AssetName."
+        }
+
+        Expand-Archive -Path $ZipPath -DestinationPath $TempDir -Force
+        $DownloadedBin = Join-Path $TempDir "codive.exe"
+        if (!(Test-Path $DownloadedBin)) { throw "The verified archive did not contain codive.exe." }
+        Copy-Item $DownloadedBin $TargetBin -Force
+        & $TargetBin version --no-color | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "The downloaded codive binary failed its version smoke test." }
         $Installed = $true
     }
-}
+    catch {
+        Write-Warning "Verified release download unavailable: $($_.Exception.Message)"
+    }
 
-if (-not (Test-Path $TargetBin)) {
-    Write-Host "[ERROR] Could not download codive, and Go is not installed to build it." -ForegroundColor Red
-    Write-Host "Download it from https://github.com/recscse/codive/releases" -ForegroundColor Red
+    # Fall back to a Go source build.
+    if (-not $Installed) {
+        $Go = Get-Command go -ErrorAction SilentlyContinue
+        if ($Go) {
+            Write-Host "[codive] Building from source with Go..." -ForegroundColor Cyan
+            $PreviousGOBIN = $env:GOBIN
+            try {
+                $env:GOBIN = $InstallDir
+                & go install github.com/recscse/codive@latest
+                if ($LASTEXITCODE -ne 0) { throw "go install exited with code $LASTEXITCODE." }
+            }
+            finally {
+                $env:GOBIN = $PreviousGOBIN
+            }
+            if (Test-Path $TargetBin) {
+                & $TargetBin version --no-color | Out-Null
+                if ($LASTEXITCODE -eq 0) { $Installed = $true }
+            }
+        }
+    }
+
+    if (-not $Installed) {
+        throw "Installation failed. A verified release binary could not be downloaded and the Go build fallback did not succeed. See https://github.com/recscse/codive/releases."
+    }
+
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $PathEntries = @($UserPath -split ';' | Where-Object { $_ })
+    if ($PathEntries -notcontains $InstallDir) {
+        $NewPath = (@($PathEntries) + $InstallDir) -join ';'
+        [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+    }
+    if (($env:Path -split ';') -notcontains $InstallDir) {
+        $env:Path = "$InstallDir;$env:Path"
+    }
+
+    Write-Host "[OK] codive installed and verified at $TargetBin" -ForegroundColor Green
+    Write-Host "[NEXT] Run 'codive setup' from a repository directory." -ForegroundColor Cyan
+}
+catch {
+    Write-Error $_
     exit 1
 }
-
-# 3. Update User PATH environment variable
-$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($UserPath -notlike "*$InstallDir*") {
-    [Environment]::SetEnvironmentVariable("Path", "$UserPath;$InstallDir", "User")
-    $env:Path = "$env:Path;$InstallDir"
-    Write-Host "[OK] Added $InstallDir to User PATH" -ForegroundColor Green
+finally {
+    Remove-Item $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
-
-Write-Host "[OK] codive installed successfully to $TargetBin!" -ForegroundColor Green
-Write-Host ""
-Write-Host "[NEXT] Running codive setup to configure AI clients..." -ForegroundColor Cyan
-
-& "$TargetBin" setup

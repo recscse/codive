@@ -113,6 +113,22 @@ If you prefer adding the configuration manually to your editor's MCP config:
 ### 14. `find_references` (Repo-Wide Usages)
 - **Description**: Finds all references, imports, and usages of a symbol across the entire repository.
 
+### 15. `read_symbol` (Targeted Definition Reading)
+- **Description**: Returns one matching definition with its doc comment, signature, and full body, without sending the entire file.
+- **When to use**: After `find_symbol` or `pack_feature_context` identifies the implementation to inspect.
+
+### 16. `find_files` (Indexed File Discovery)
+- **Description**: Finds indexed files by exact path, substring, or wildcard pattern.
+- **When to use**: Locate files by role, extension, or folder before reading their skeletons.
+
+### 17. `get_codebase_graph` (Bounded Graph Snapshot)
+- **Description**: Returns a bounded snapshot of indexed code relationships for graph-aware exploration.
+- **When to use**: When an agent needs a high-level graph view; keep the requested limit bounded on large repositories.
+
+### 18. `get_execution_flow` (Execution Path Exploration)
+- **Description**: Traverses the indexed graph from a supplied node ID to show connected execution flow.
+- **When to use**: After discovering a graph node and needing to understand its downstream path.
+
 ---
 
 ## 3. CLI Command Guide

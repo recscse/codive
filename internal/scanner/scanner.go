@@ -3,6 +3,7 @@ package scanner
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -262,7 +263,12 @@ type ScanResult struct {
 
 // Scan walks rootDir recursively, filtering ignored dirs, binary files, and large files.
 func Scan(rootDir string) (*ScanResult, error) {
-	incremental, err := ScanIncremental(rootDir, nil)
+	return ScanContext(context.Background(), rootDir)
+}
+
+// ScanContext walks a repository and stops promptly when ctx is cancelled.
+func ScanContext(ctx context.Context, rootDir string) (*ScanResult, error) {
+	incremental, err := ScanIncrementalContext(ctx, rootDir, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -295,6 +301,14 @@ type IncrementalResult struct {
 
 // ScanIncremental detects added, modified, unchanged, and deleted files compared to existing.
 func ScanIncremental(rootDir string, existing map[string]db.FileRecord) (*IncrementalResult, error) {
+	return ScanIncrementalContext(context.Background(), rootDir, existing)
+}
+
+// ScanIncrementalContext detects file changes and checks cancellation between filesystem entries.
+func ScanIncrementalContext(ctx context.Context, rootDir string, existing map[string]db.FileRecord) (*IncrementalResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	result := &IncrementalResult{
 		Added:          make([]db.FileRecord, 0),
@@ -320,6 +334,9 @@ func ScanIncremental(rootDir string, existing map[string]db.FileRecord) (*Increm
 	gitignore := newGitignoreMatcher(cleanRoot)
 
 	err = filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
 			// The root itself being unreadable is fatal; anything below it
 			// (a permission-denied subdirectory, a file removed mid-walk) is
@@ -465,6 +482,9 @@ func ScanIncremental(rootDir string, existing map[string]db.FileRecord) (*Increm
 	// Identify deleted files
 	if existing != nil {
 		for oldPath := range existing {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if !seenOnDisk[oldPath] {
 				result.Deleted = append(result.Deleted, oldPath)
 			}

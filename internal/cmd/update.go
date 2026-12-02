@@ -13,6 +13,7 @@ import (
 	"github.com/recscse/codive/internal/indexer"
 	"github.com/recscse/codive/internal/scanner"
 	"github.com/recscse/codive/internal/ui"
+	"github.com/recscse/codive/internal/workspace"
 )
 
 // RunUpdate performs incremental scanning and synchronizes .codive/index.db with the repo.
@@ -20,6 +21,9 @@ func RunUpdate(targetDir string) error {
 	absDir, err := filepath.Abs(targetDir)
 	if err != nil {
 		return fmt.Errorf("invalid directory path: %w", err)
+	}
+	if err := workspace.ValidateIndexRoot(absDir); err != nil {
+		return err
 	}
 
 	dbPath := filepath.Join(absDir, ".codive", "index.db")

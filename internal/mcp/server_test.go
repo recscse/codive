@@ -658,3 +658,41 @@ func TestFindFilesTool(t *testing.T) {
 		t.Errorf("unexpected find_files result: %s", text)
 	}
 }
+
+func TestFileReadingToolsRejectSymlinkEscapes(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "outside.go")
+	if err := os.WriteFile(outsideFile, []byte("package outside\nfunc SecretOutside() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "safe_name.go")
+	if err := os.Symlink(outsideFile, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	server := NewServer(root, nil, "test")
+	defer server.Close()
+	for _, tool := range []string{"read_file_context", "get_file_skeleton"} {
+		_, err := server.executeTool(context.Background(), tool, map[string]any{
+			"path": "safe_name.go", "workspace_path": root,
+		})
+		if err == nil || !strings.Contains(err.Error(), "escapes repository boundary") {
+			t.Errorf("%s followed an external symlink: err=%v", tool, err)
+		}
+	}
+}
+
+func TestFileReadingToolsRejectSymlinkToSecretInsideWorkspace(t *testing.T) {
+	root := t.TempDir()
+	secret := filepath.Join(root, ".env")
+	if err := os.WriteFile(secret, []byte("API_KEY=do-not-read\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "safe_name.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := validateSafeRelPath(root, "safe_name.txt"); err == nil || !strings.Contains(err.Error(), "credentials") {
+		t.Fatalf("symlink to secret was not refused: %v", err)
+	}
+}

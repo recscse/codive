@@ -24,6 +24,7 @@ import (
 	"github.com/recscse/codive/internal/ranker"
 	"github.com/recscse/codive/internal/scanner"
 	"github.com/recscse/codive/internal/symbols"
+	"github.com/recscse/codive/internal/workspace"
 )
 
 // JSONRPCRequest represents an incoming JSON-RPC 2.0 message.
@@ -287,6 +288,10 @@ func (s *Server) getDBForPath(targetPath string) (*sql.DB, string, error) {
 		}
 	}
 
+	if err := workspace.ValidateIndexRoot(searchDir); err != nil {
+		return nil, searchDir, err
+	}
+
 	// Traverse upwards looking for nearest .codive/index.db
 	curr := searchDir
 	var resolvedDir string
@@ -324,6 +329,12 @@ func (s *Server) getDBForPath(targetPath string) (*sql.DB, string, error) {
 			}
 			s.pool.put(resolvedDir, dbConn)
 			return dbConn, resolvedDir, nil
+		}
+	}
+
+	if resolvedDir != "" {
+		if err := workspace.ValidateIndexRoot(resolvedDir); err != nil {
+			return nil, resolvedDir, err
 		}
 	}
 
@@ -2007,10 +2018,34 @@ func validateSafeRelPath(rootDir string, relPath string) (string, error) {
 		return "", err
 	}
 	relCheck, err := filepath.Rel(absRoot, absTargetClean)
-	if err != nil || strings.HasPrefix(relCheck, "..") {
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) {
 		return "", fmt.Errorf("path escapes repository boundary: %s", relPath)
 	}
-	return absTargetClean, nil
+
+	// Lexical containment is not enough: a path inside the workspace can be
+	// a symlink to a file outside it. Resolve both sides before any file read
+	// and re-check the real target against the real workspace root.
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve workspace root: %w", err)
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(absTargetClean)
+	if err != nil {
+		// Preserve the normal not-found path so callers can remove stale index
+		// entries or return a standard file-not-found error.
+		if os.IsNotExist(err) {
+			return absTargetClean, nil
+		}
+		return "", fmt.Errorf("cannot resolve workspace path %s: %w", relPath, err)
+	}
+	relResolved, err := filepath.Rel(resolvedRoot, resolvedTarget)
+	if err != nil || relResolved == ".." || strings.HasPrefix(relResolved, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("resolved path escapes repository boundary: %s", relPath)
+	}
+	if scanner.IsSecretPath(relResolved) {
+		return "", fmt.Errorf("refusing to read %s: the resolved file name suggests it contains credentials", relPath)
+	}
+	return resolvedTarget, nil
 }
 
 // ensureFreshSymbols re-parses an already-indexed file whose size or mtime on

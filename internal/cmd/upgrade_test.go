@@ -376,7 +376,7 @@ func TestReleaseAssetNamesMatchWorkflowAndInstallers(t *testing.T) {
 	for file, want := range map[string]string{
 		"install.ps1": `codive_${Tag}_windows_amd64.zip`,
 		"install.sh":  `codive_${TAG}_${OS}_${ARCH}.tar.gz`,
-		"install.cmd": `codive_%TAG%_windows_amd64.zip`,
+		"install.cmd": `https://recscse.github.io/codive/install.ps1`,
 	} {
 		for _, dir := range []string{"", "site/"} {
 			if !strings.Contains(read(dir+file), want) {

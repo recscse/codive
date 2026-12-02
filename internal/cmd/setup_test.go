@@ -316,3 +316,24 @@ func TestIsRegistered(t *testing.T) {
 		}
 	}
 }
+
+
+// Every read-only MCP tool should be auto-approved by clients that support
+// per-tool approval lists. Mutating architectural memory remains approval-gated.
+func TestReadOnlyToolsIncludeAllGraphQueries(t *testing.T) {
+	approved := make(map[string]bool, len(readOnlyTools))
+	for _, name := range readOnlyTools {
+		if approved[name] {
+			t.Errorf("duplicate read-only tool %q", name)
+		}
+		approved[name] = true
+	}
+	for _, name := range []string{"get_codebase_graph", "get_execution_flow"} {
+		if !approved[name] {
+			t.Errorf("%s is read-only but missing from the auto-approval list", name)
+		}
+	}
+	if approved["save_decision"] {
+		t.Error("save_decision mutates project memory and must not be auto-approved")
+	}
+}

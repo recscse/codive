@@ -41,7 +41,7 @@ This report evaluates **`codive`** against standard developer tools (`git grep`,
 ## 🔬 Honest Breakdown: What the Data Actually Tells Us
 
 ### 1. Where `codive` Output Was Much Smaller
-* **Large Files & Monorepos:** Reading whole files to inspect an interface burns tens of thousands of tokens. `get_file_skeleton` was 95.5% smaller in this run.
+* **Large Files & Large Diffs:** Reading whole files to inspect an interface burns tens of thousands of tokens. `get_file_skeleton` was 95.5% smaller in this run.
 * **Diffs & PR Summaries:** Raw unified diffs are bloated with context headers (`@@ ... @@`) and line shifts. `codive diff` turns the raw diff of 38 files into a summary of the affected functions (94.8% smaller in this run).
 * **Blast Radius & Refactoring Impact:** For Go, `codive blast` provides an upstream caller tree and affected test suites in one call; other languages have no caller data yet. This was not measured against `grep` here.
 

@@ -37,6 +37,37 @@ jobs:
           go-version: ${{ matrix.go-version }}
           cache: true
 
+      - name: Check Unix installer syntax and mirrored copies
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bash -n install.sh
+          bash -n site/install.sh
+          cmp install.sh site/install.sh
+          cmp install.ps1 site/install.ps1
+          cmp install.cmd site/install.cmd
+
+      - name: Check PowerShell installer syntax and mirrored copies
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $files = @("install.ps1", "site/install.ps1")
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_ }
+              exit 1
+            }
+          }
+          foreach ($file in @("install.sh", "install.ps1", "install.cmd")) {
+            $siteFile = Join-Path "site" $file
+            if ((Get-FileHash $file).Hash -ne (Get-FileHash $siteFile).Hash) {
+              throw "$file and $siteFile differ."
+            }
+          }
+
       - name: Run Go Vet
         run: go vet ./...
 

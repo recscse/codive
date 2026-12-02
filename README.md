@@ -1,6 +1,6 @@
 # codive — Local Code Knowledge Graph for AI Coding Agents
 
-> **Turn any codebase into an instant, queryable AST knowledge graph. Local SQLite queries, signature-only file skeletons, and blast-radius analysis for Claude Code, Cursor, Antigravity, and VS Code. 100% local-first, zero vector store, zero cloud leaks.**
+> **A local-first codebase context engine for AI coding agents. Codive indexes symbols and source text into SQLite, then exposes focused MCP tools for code navigation and context retrieval. No hosted Codive service, vector database, or telemetry.**
 
 [![CI](https://github.com/recscse/codive/actions/workflows/ci.yml/badge.svg)](https://github.com/recscse/codive/actions)
 [![Release](https://img.shields.io/github/v/release/recscse/codive?style=flat-square)](https://github.com/recscse/codive/releases)
@@ -17,7 +17,7 @@ When AI coding assistants (Claude Code, Cursor, Google Antigravity, VS Code, Win
 2. **Slow, Blind Grep**: Raw regex searches take seconds on large repos and lack cross-file caller awareness, causing agents to break downstream API contracts.
 3. **Fuzzy Vector Drift**: Vector embeddings guess approximate semantic similarity rather than deterministic syntactic truth, hallucinating caller connections.
 
-`codive` solves this by indexing your repository's Abstract Syntax Tree (AST), symbol declarations, and call graphs into an embedded, high-concurrency SQLite database (WAL mode). It exposes **18 specialized MCP tools** that return exact function bodies, token-compressed skeletons, upstream caller trees, and test pairings.
+`codive` indexes supported declarations and source text into a local SQLite database (WAL mode), then exposes **18 MCP tools** for symbol lookup, code search, context packing, and repository navigation. Call-graph, caller/callee, execution-flow, and blast-radius analysis currently use the Go type-checked graph; other supported languages provide symbol extraction, not equivalent call-edge coverage.
 
 ---
 
@@ -26,7 +26,7 @@ When AI coding assistants (Claude Code, Cursor, Google Antigravity, VS Code, Win
 Running `codive init` or `codive serve` produces three deterministic local assets:
 
 1. **`.codive/index.db` (Local SQLite WAL Engine)**:
-   A lightweight, zero-latency database storing full AST tables, caller/callee trees, and FTS5 full-text indexes. Zero cloud egress.
+   A local SQLite database storing indexed file text, extracted symbols, search indexes, and Go call-graph data. Codive does not upload the index to a Codive-hosted service.
 2. **`codive web` (Local Code Explorer)**:
    An embedded HTTP server at `http://127.0.0.1:7890` with symbol search, a package map, callers and callees, execution flow, blast radius, and a live source view. It works offline; use `--port` to change the port.
 3. **18 MCP Tools**:
@@ -40,8 +40,8 @@ Running `codive init` or `codive serve` produces three deterministic local asset
 | :--- | :--- | :--- | :--- |
 | **Parsing Precision** | Approximate / Semantic drift | Flat regex strings | **Exact Deterministic AST** |
 | **Token Consumption** | Chunks raw text (~4,000 tokens) | Dumps entire files (~8,000 tokens) | **Signatures and line ranges only (via skeletons)** |
-| **Cross-File Call Graph** | Blind | Manual regex | **Exact caller & callee hierarchy** |
-| **Refactoring Safety** | Hallucinates safety | Blind guesses | **`blast_radius` + auto-linked test suites** |
+| **Cross-File Call Graph** | Approximate | Manual search | **Type-checked Go call graph; other languages have symbol indexing only** |
+| **Refactoring Context** | Approximate | Manual search | **Go `blast_radius` + test discovery; verify results before editing** |
 | **Agent Memory** | Static context | No memory | **`save_decision` durable SQLite memory** |
 | **Runtime & Privacy** | Heavy Python / Cloud API | Local | **Single compiled Go binary, 100% local** |
 
@@ -50,17 +50,18 @@ Running `codive init` or `codive serve` produces three deterministic local asset
 ## 🚀 Key Features
 
 - **⚡ Local Queries**: Local SQLite with Write-Ahead Logging (`WAL`), `synchronous = NORMAL`, and `busy_timeout = 10000ms` serves symbol lookups locally.
+- **🌊 Streaming Full Rebuilds**: Full indexing parses files through a bounded worker pool and writes each completed file into one SQLite transaction. Existing readers keep seeing the last committed index until the replacement is ready; cancellation or a write failure rolls it back.
 - **🦴 Token-Compressed Skeletons (`get_file_skeleton`)**: Replaces function and method bodies with `{ /* L45-L92 */ }` line references, reducing token consumption while preserving structural awareness.
 - **📦 1-Shot Feature Bundling (`pack_feature_context`)**: Aggregates route handlers, data models, skeletons, and test suites matching a feature in a single query turn. Powered by **Subword Intent Decomposition** (finds `VerifyCredentials` from `"login"`) and **Karpathy's Attention U-Curve** (interfaces at the top, active tests and functions at the bottom).
 - **🗺️ Proportional Architecture Maps (`get_repo_map`)**: Employs two-pass proportional tree budgeting so all modules (including late-alphabet folders like `services/`, `utils/`, `web/`) are guaranteed representation without truncation.
 - **🧠 Session Working-Set Deduplication**: In multi-turn chat sessions with AI agents, re-queries for already-delivered files or symbols return compact reference anchors, saving 3,000–8,000 redundant tokens per turn.
-- **💣 Blast Radius Analysis (`blast_radius`)**: Traces direct callers, impacted files, and linked unit test suites before modifying code to prevent breaking changes.
-- **🔒 100% Local & Private**: All indexes live in `.codive/index.db`. Zero cloud telemetry, zero remote tracking, zero external data leakage.
+- **💣 Go Blast Radius Analysis (`blast_radius`)**: Uses the Go type-checked call graph to trace callers and impacted tests. Other languages do not yet have equivalent call-edge coverage.
+- **🔒 Local Index & No Telemetry**: `.codive/index.db` stays on your machine and Codive sends no telemetry. Important: when an MCP tool returns source code, your coding client may send that context to its configured model provider; apply that provider's data controls.
 - **🔄 Auto-Configuring Multi-Client Setup (`codive setup`)**: Automatically detects and registers the MCP server in Claude Desktop, Cursor IDE, Google Antigravity, and VS Code.
 
 ---
 
-## 📊 Benchmarks & Token Cost Savings
+## 📊 Benchmarks & Output-Size Measurements
 
 Output-size measurements on this repo, including the cases where `git grep` wins, are in [the benchmark report](docs/BENCHMARK_REPORT.md). They compare tool output, not agent results on real tasks.
 
@@ -76,6 +77,8 @@ Output-size measurements on this repo, including the cases where `git grep` wins
 | **Java** | Classes, interfaces, methods, annotations, record types, constructors |
 | **C#** | Classes, interfaces, methods, properties, structs, namespaces |
 | **Rust** | Functions, structs, enums, traits, `impl` blocks, macros |
+
+**Call-graph coverage:** Go currently has type-checked caller/callee and execution-flow analysis. TypeScript/JavaScript, Python, Java, C#, and Rust currently provide symbol extraction and search; do not interpret empty caller results in those languages as proof that no callers exist.
 
 ---
 
@@ -106,11 +109,13 @@ go install github.com/recscse/codive@latest
 ## ⚡ Quickstart
 
 ### 1. Initialize Index
-Navigate to any Git repository and run:
+Navigate to a repository directory and run:
 ```bash
 cd /path/to/project
 codive init
 ```
+
+For safety, `codive init`, `update`, and MCP workspace selection refuse to index a filesystem root or your home directory by default. If you intentionally need to index one of those broad locations, set `CODIVE_ALLOW_BROAD_ROOT=1` for that process.
 ```text
 Indexing Codebase [████████████████████████████] 100% (171/171 files in 0.11s | 1,533 files/s) - Symbols & AST extracted
 
@@ -162,10 +167,10 @@ When running as an MCP server (`codive serve`), your AI coding agent has access 
 | :--- | :--- | :--- |
 | **`pack_feature_context`** | `topic` *(string)*, `workspace_path` *(opt)* | One-shot feature discovery: bundles symbol matches, skeletons, test suites, and stored decisions matching a topic. |
 | **`get_file_skeleton`** | `path` *(string)*, `workspace_path` *(opt)* | Returns structural outline with `{ /* L45-L92 */ }` line ranges, leaving out function bodies. |
-| **`blast_radius`** | `symbol` *(string)*, `workspace_path` *(opt)* | Traces all upstream callers, affected files, and test suites before refactoring. |
+| **`blast_radius`** | `symbol` *(string)*, `workspace_path` *(opt)* | Uses the Go call graph to trace upstream callers, affected files, and tests. Other languages do not yet have equivalent call-edge coverage. |
 | **`find_symbol`** | `query` *(string)*, `workspace_path` *(opt)* | Returns exact declaration file, line number, signature, and symbol kind. |
-| **`find_callers`** | `symbol` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Discovers all call sites and functions invoking the specified symbol. |
-| **`find_callees`** | `symbol` *(string)*, `workspace_path` *(opt)* | Discovers internal functions and dependencies called inside a target function. |
+| **`find_callers`** | `symbol` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds callers using the Go type-checked call graph; not complete for other languages. |
+| **`find_callees`** | `symbol` *(string)*, `workspace_path` *(opt)* | Finds callees using the Go type-checked call graph; not complete for other languages. |
 | **`find_references`** | `symbol` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds references and usages across the entire codebase. |
 | **`find_tests_for`** | `target` *(string)*, `workspace_path` *(opt)* | Resolves the corresponding unit test suite (`*_test.go`, `test_*.py`, `*.spec.ts`). |
 | **`get_repo_map`** | `workspace_path`, `max_depth`, `directory_filter`, `include_symbols`, `token_budget` *(all opt)* | Emits a token-budgeted structural architecture map with declared symbols. |
@@ -175,6 +180,9 @@ When running as an MCP server (`codive serve`), your AI coding agent has access 
 | **`read_file_context`** | `path` *(string)*, `start_line`/`end_line` *(opt)*, `workspace_path` *(opt)* | Reads a file (up to 1,000 lines per call) plus its declared symbol outline, with automatic line-drift verification. |
 | **`save_decision`** | `topic` *(string)*, `summary` *(string)*, `workspace_path` *(opt)* | Stores persistent architectural invariants and decisions in SQLite. |
 | **`get_decisions`** | `topic` *(opt)*, `workspace_path` *(opt)* | Retrieves architectural memory and past decisions matching a topic. |
+| **`find_files`** | `pattern`, `limit` *(opt)*, `workspace_path` *(opt)* | Finds indexed files by path or glob pattern. |
+| **`get_codebase_graph`** | `limit` *(opt)*, `workspace_path` *(opt)* | Returns a bounded snapshot of the indexed code graph. |
+| **`get_execution_flow`** | `node_id`, `depth` *(opt)*, `workspace_path` *(opt)* | Traces a bounded execution path from a graph node. |
 
 ---
 

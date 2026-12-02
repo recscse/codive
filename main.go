@@ -14,9 +14,9 @@ import (
 
 // Build metadata injected via -ldflags during build
 var (
-	Version   = "v1.4.1"
+	Version   = "v1.4.2"
 	GitCommit = "none"
-	BuildDate = "2026-10-23"
+	BuildDate = "2026-12-02"
 )
 
 func printUsage() {
