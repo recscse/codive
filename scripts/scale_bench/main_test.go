@@ -43,3 +43,13 @@ func contains(value, part string) bool {
 	}
 	return false
 }
+
+func TestPercentileUsesNearestRank(t *testing.T) {
+	values := []float64{1, 2, 3, 4, 5}
+	if got := percentile(values, 0.50); got != 3 {
+		t.Fatalf("median = %v, want 3", got)
+	}
+	if got := percentile(values, 0.95); got != 5 {
+		t.Fatalf("p95 = %v, want 5", got)
+	}
+}
