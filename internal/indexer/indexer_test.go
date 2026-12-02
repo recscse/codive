@@ -257,7 +257,7 @@ func TestStreamingRebuildReplacesIndex(t *testing.T) {
 // index is being streamed, then see the replacement after the writer commits.
 func TestStreamingRebuildKeepsOldIndexVisibleUntilCommit(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "old.go"), []byte("package p\\nfunc OldVisible() {}\\n"), 0o644); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(dir, "old.go"), []byte("package p\nfunc OldVisible() {}\n"), 0o644); err != nil { t.Fatal(err) }
 	database, err := db.Open(filepath.Join(dir, ".codive", "index.db"))
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
@@ -270,7 +270,7 @@ func TestStreamingRebuildKeepsOldIndexVisibleUntilCommit(t *testing.T) {
 	file := db.FileRecord{Path:"new.go", Language:"Go", SizeBytes:32, ContentHash:"new-hash", LastModified:now, LastIndexed:now}
 	symbol := db.SymbolRecord{FilePath:"new.go", Name:"NewVisible", Kind:"function", Signature:"func NewVisible()", LineNumber:2}
 	terms := db.SymbolTerms{FilePath:"new.go", Name:"NewVisible", Kind:"function", LineNumber:2, NameTerms:"new visible"}
-	if err := writer.WriteFile(context.Background(), file, "package p\\nfunc NewVisible() {}\\n", []db.SymbolRecord{symbol}, []db.SymbolTerms{terms}); err != nil { t.Fatal(err) }
+	if err := writer.WriteFile(context.Background(), file, "package p\nfunc NewVisible() {}\n", []db.SymbolRecord{symbol}, []db.SymbolTerms{terms}); err != nil { t.Fatal(err) }
 
 	oldBeforeCommit, err := db.FindSymbols(context.Background(), database, "OldVisible")
 	if err != nil || len(oldBeforeCommit) != 1 { t.Fatalf("old committed index not visible during rebuild: %+v err=%v", oldBeforeCommit, err) }
