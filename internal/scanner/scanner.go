@@ -354,9 +354,10 @@ func ScanIncremental(rootDir string, existing map[string]db.FileRecord) (*Increm
 			return nil
 		}
 
-		// Skip sockets, devices, and named pipes (opening a FIFO to sniff it
-		// would block the scan). Symlinked files are still indexed, as before.
-		if t := d.Type(); !t.IsRegular() && t&fs.ModeSymlink == 0 {
+		// Only index regular files. WalkDir does not follow directory symlinks,
+		// and rejecting file symlinks prevents a safe-looking path from exposing
+		// credentials or source files outside the workspace.
+		if !d.Type().IsRegular() {
 			return nil
 		}
 
