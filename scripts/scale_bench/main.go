@@ -218,8 +218,10 @@ func writeFixture(root string, count, fileBytes int) (int64, error) {
 	var total int64
 	for i := 0; i < count; i++ {
 		dir := filepath.Join(root, fmt.Sprintf("pkg-%04d", i/100))
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return total, err
+		if i%100 == 0 {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				return total, err
+			}
 		}
 		path := filepath.Join(dir, fmt.Sprintf("file-%06d.py", i))
 		content := fixtureSource(i, fileBytes)
