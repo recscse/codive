@@ -12,6 +12,7 @@ import (
 	"github.com/recscse/codive/internal/config"
 	"github.com/recscse/codive/internal/db"
 	"github.com/recscse/codive/internal/indexer"
+	"github.com/recscse/codive/internal/workspace"
 )
 
 // RunWatch starts a continuous watcher that automatically synchronizes index.db on file changes.
@@ -19,6 +20,9 @@ func RunWatch(targetDir string, pollInterval time.Duration) error {
 	absDir, err := filepath.Abs(targetDir)
 	if err != nil {
 		return fmt.Errorf("invalid directory path: %w", err)
+	}
+	if err := workspace.ValidateIndexRoot(absDir); err != nil {
+		return err
 	}
 
 	dbPath := filepath.Join(absDir, ".codive", "index.db")
