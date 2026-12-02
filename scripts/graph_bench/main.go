@@ -189,6 +189,9 @@ func main() {
 		}
 	}
 
+	if _, err := database.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		fatal(fmt.Errorf("checkpoint temporary index: %w", err))
+	}
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	dbInfo, err := os.Stat(filepath.Join(tempDir, "index.db"))
