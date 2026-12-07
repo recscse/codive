@@ -1,0 +1,62 @@
+name: Real-repository graph benchmark
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'scripts/graph_bench/**'
+      - 'internal/graph/**'
+      - 'internal/indexer/**'
+      - 'internal/scanner/**'
+      - 'internal/db/**'
+      - '.github/workflows/graph-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  graph-benchmark:
+    name: Index and graph profile on Ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+
+      - name: Record environment
+        shell: bash
+        run: |
+          {
+            echo "## Graph benchmark environment"
+            echo "Go: $(go version)"
+            echo "OS: $(uname -a)"
+            echo "Disk: $(df -h . | tail -1)"
+            echo "Commit: $(git rev-parse HEAD)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run real-repository index and graph benchmark
+        run: |
+          go run ./scripts/graph_bench \
+            -repo . \
+            -output graph-benchmark.json \
+            -cpu-profile codive-cpu.pprof \
+            -heap-profile codive-heap.pprof
+
+      - name: Upload report and profiles
+        if: always() && hashFiles('graph-benchmark.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: codive-real-repository-graph-benchmark-${{ github.run_id }}
+          path: |
+            graph-benchmark.json
+            codive-cpu.pprof
+            codive-heap.pprof
+          if-no-files-found: error
+          retention-days: 90
