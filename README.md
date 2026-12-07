@@ -17,7 +17,7 @@ When AI coding assistants (Claude Code, Cursor, Google Antigravity, VS Code, Win
 2. **Slow, Blind Grep**: Raw regex searches take seconds on large repos and lack cross-file caller awareness, causing agents to break downstream API contracts.
 3. **Fuzzy Vector Drift**: Vector embeddings guess approximate semantic similarity rather than deterministic syntactic truth, hallucinating caller connections.
 
-`codive` solves this by indexing your repository's symbol declarations and call relations into an embedded SQLite database (WAL mode): a real parser for Go, and pattern-based extraction for the other languages (see *Supported Languages* and *Known Limits* below). It exposes **18 MCP tools** that return exact function bodies, token-compressed skeletons, upstream caller trees, and test pairings.
+`codive` solves this by indexing your repository's symbol declarations and call relations into an embedded SQLite database (WAL mode): a real parser for Go, and pattern-based extraction for the other languages (see *Supported Languages* and *Known Limits* below). It exposes **19 MCP tools** that return exact function bodies, token-compressed skeletons, upstream caller trees, and test pairings.
 
 ---
 
@@ -29,7 +29,7 @@ Running `codive init` or `codive serve` produces three deterministic local asset
    A lightweight local database storing symbol tables, caller/callee relations, and FTS5 full-text indexes. Nothing leaves your machine.
 2. **`codive web` (Local Code Explorer)**:
    An embedded HTTP server at `http://127.0.0.1:7890` with symbol search, a package map, callers and callees, execution flow, blast radius, and a live source view. It works offline; use `--port` to change the port.
-3. **18 MCP Tools**:
+3. **19 MCP Tools**:
    Auto-registers seamlessly into Claude Code, Cursor, Antigravity, and VS Code with one command (`codive setup`).
 
 ---
@@ -85,12 +85,33 @@ These compare the size of one command's output. They do **not** show that an age
 | **Go** | Real parser (`go/parser`) | Functions, methods (with receiver), structs, interfaces, other types and aliases |
 | **TypeScript / JavaScript** | Line patterns | Functions, arrow-function constants, classes, class methods, interfaces, type aliases, enums |
 | **Python** | Line patterns | Functions and `async` functions (methods included, listed as functions), classes, with their decorators |
-| **Java** | Line patterns | Classes, interfaces, records, enums, methods and constructors, Spring annotations |
+| **Java** | Line patterns, plus a tree-sitter syntax tree | Classes, interfaces, records, enums, annotation types, methods (including interface methods without modifiers) and constructors, Spring annotations. The call graph and Spring/JPA relationships come from the syntax tree; see *Java and Spring Boot* below |
 | **C#** | Line patterns (shared with Java) | Classes, interfaces, records, enums, methods |
 | **Rust** | Line patterns | Functions, structs, enums, traits, `impl` blocks |
 | **`pom.xml`, `build.gradle`, `package.json`** | Structured parse | Project and dependency entries |
 
-Declarations whose parameter list spans several lines are handled. Everything else (C/C++, Kotlin, Ruby, PHP, shell, SQL, YAML, …) is indexed for **full-text search only**: `search_code` finds it, `find_symbol` and the call tools do not. Not extracted today: imports, C# properties, structs and namespaces, Rust macros, Python docstrings as symbols.
+Declarations whose parameter list spans several lines are handled. Everything else (C/C++, Kotlin, Ruby, PHP, shell, SQL, YAML, …) is indexed for **full-text search only**: `search_code` finds it, `find_symbol` and the call tools do not. Not extracted today: C# properties, structs and namespaces, Rust macros, Python docstrings as symbols.
+
+### Java and Spring Boot
+
+Java files are parsed with tree-sitter (pure Go, no JDK needed). Type names are resolved the way `javac` scopes them: nested types, single-type imports, the file's package, on-demand imports, then `java.lang`. Jars are not read, so a type from a dependency is known only by its imported name and is never matched to a same-named class in your code. Set `CODIVE_JAVA_AST=0` to turn the pass off.
+
+| Capability | Status | How |
+| :--- | :--- | :--- |
+| Packages, imports, types, fields, methods, constructors, source ranges | ✅ | Syntax tree |
+| Inheritance and interface implementation, method overrides | ✅ | Resolved through imports and packages |
+| Method calls | ✅ where the receiver's declared type is known | Fields, parameters, locals, `var` initialisers, `this`/`super`, static imports, return types of resolved calls |
+| Calls through an interface | ✅ with confidence | The interface method is resolved; implementations are added as `interface-dispatch` (0.75 if there's one, 0.40 and reported as ambiguous if several; `@Qualifier` and `@Primary` narrow it) |
+| Spring stereotypes, constructor/field/Lombok/setter/`@Bean` injection | ✅ | Annotations |
+| `@RestController` / `@RequestMapping` endpoints and handlers | ✅ | Annotations, class prefix joined, mappings inherited from interfaces |
+| JPA entities, tables, `@OneToMany` & co. | ✅ | Annotations; default table names assume Spring Boot's naming strategy |
+| Spring Data repositories, derived queries, `@Query` (JPQL and native) | ✅ | Type arguments, method names, query text |
+| `@Value`, `@ConfigurationProperties`, `Environment.getProperty` → keys in `application*.properties/yml` | ✅ | Keys only, never values |
+| Spring Security `requestMatchers(...).hasRole(...)` → endpoints | ⚠️ inferred | Path-pattern matching, first rule wins; HTTP-method-specific matchers are not distinguished |
+| Tests: `@Test` methods, what they call, MockMvc/TestRestTemplate requests → endpoints, `@WebMvcTest`, `@InjectMocks`, `FooTest` → `Foo` | ✅ / ⚠️ | Calls and annotations are direct; URL and name matching are labelled as inferences. Calls on Mockito mocks are not counted as testing |
+| Lambda parameters, generic type inference, reflection, AOP proxies, XML config | ❌ | Reported as unresolved, not guessed |
+
+Every Java edge carries its evidence in its metadata: `resolution` (for example `type-resolved`, `same-class`, `interface-dispatch`, `framework-inherited`, `derived-query`, `url-match`, `naming`), a confidence, and the source line. Calls that could not be tied to a declaration are stored on the calling method and shown by `get_execution_flow`, `find_callees` and `blast_radius`.
 
 ---
 
@@ -184,7 +205,7 @@ The first time a client opens a repository, codive builds its index in the backg
 
 ---
 
-## 🛠️ The 18 MCP Tools
+## 🛠️ The 19 MCP Tools
 
 When running as an MCP server (`codive serve`), your AI coding agent has access to:
 
@@ -206,7 +227,8 @@ When running as an MCP server (`codive serve`), your AI coding agent has access 
 | **`save_decision`** | `topic` *(string)*, `summary` *(string)*, `workspace_path` *(opt)* | Stores persistent architectural invariants and decisions in SQLite. |
 | **`get_decisions`** | `topic` *(opt)*, `workspace_path` *(opt)* | Retrieves architectural memory and past decisions matching a topic. |
 | **`find_files`** | `pattern` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds indexed files by name pattern. |
-| **`get_execution_flow`** | `node_id` *(string)*, `depth` *(opt)*, `workspace_path` *(opt)* | Traverses the call flow from a node in the code graph. |
+| **`get_execution_flow`** | `node_id` *(string: a node ID, an endpoint such as `GET /api/orders/{id}` or `GET /api/orders/42`, or a symbol such as `OrderController.getOrder`)*, `depth` *(opt)*, `format` *(opt: `json` or `text`)*, `workspace_path` *(opt)* | Traverses the call flow from a node in the code graph, with the evidence for each hop, related tests, and the calls on the path that could not be resolved. |
+| **`get_relationships`** | `relation` *(implementations, subclasses, supertypes, dependencies, dependents, endpoints, components, entities, config, tests)*, `symbol` *(opt for listings)*, `format` *(opt)*, `workspace_path` *(opt)* | Structural graph queries: implementations and subclasses, injected dependencies and their dependents, endpoints with handlers and security rules, Spring components, JPA entities, configuration keys and linked tests, each with how it was established. |
 | **`get_codebase_graph`** | `limit` *(opt)*, `workspace_path` *(opt)* | Returns the code graph (nodes and edges) the explorer is drawn from. |
 
 ---
@@ -291,6 +313,7 @@ The first index of a big repository takes minutes, and its size follows the repo
 - **Pattern-based extraction.** Apart from Go, symbols are found by line patterns, not a full parser. Unusual formatting can still be missed, so if `find_symbol` finds nothing for a symbol you know exists, confirm with `grep` before concluding it isn't there.
 - **Lookups are by name.** `find_callers` and `find_references` match names, so unrelated symbols that share a name can appear together. Caller accuracy was checked against `gopls` for Go only ([the method](https://recscse.github.io/codive/blog/checking-codive-against-gopls.html)); other languages have not been measured.
 - **No extractor, no symbols.** Languages not listed under *Supported Languages* are searchable as text only.
+- **Java is not compiled.** Call resolution uses declared types, not `javac`: lambda parameters and inferred generic results are left unresolved (and listed), and runtime dispatch among several implementations is reported, not decided. It has been checked against a fixture Spring Boot project (`internal/graph/testdata/springshop`), not measured on large real-world codebases yet.
 - **Agent results are unmeasured.** The benchmarks above compare output size; see `scripts/agentbench` for the planned end-to-end measurement.
 
 ---

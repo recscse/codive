@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	github.com/fatih/color v1.19.0
+	github.com/odvcencio/gotreesitter v0.57.0
 	modernc.org/sqlite v1.36.0
 )
 

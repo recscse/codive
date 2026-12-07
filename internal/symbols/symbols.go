@@ -30,7 +30,10 @@ import (
 //	4: declarations whose parameter list spans several lines are indexed
 //	   (Python, JS/TS, Java, C#, Rust); Java/C# statements such as
 //	   `return foo(x)` are no longer indexed as methods
-const ExtractorVersion = "4"
+//	5: Java declarations the line patterns miss (interface methods without
+//	   modifiers, declarations split oddly across lines) are added from the
+//	   syntax tree
+const ExtractorVersion = "5"
 
 // ExtractSymbols parses source code based on its language and returns declared symbols.
 func ExtractSymbols(relPath string, language string, content []byte) ([]db.SymbolRecord, error) {
@@ -52,7 +55,9 @@ func ExtractSymbols(relPath string, language string, content []byte) ([]db.Symbo
 		return extractPythonSymbols(relPath, content)
 	case "TypeScript", "JavaScript":
 		return extractJSTSSymbols(relPath, content)
-	case "Java", "C#":
+	case "Java":
+		return extractJavaSymbols(relPath, content)
+	case "C#":
 		return extractOOPCLikeSymbols(relPath, content)
 	case "Rust":
 		return extractRustSymbols(relPath, content)

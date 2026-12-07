@@ -131,7 +131,22 @@ func main() {
 	dryRun := false
 	undo := false
 
-	for _, arg := range os.Args[1:] {
+	baseRef := ""
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
+		switch {
+		case arg == "--base":
+			if i+1 >= len(os.Args) {
+				ui.Error("--base needs a branch or commit, e.g. --base main")
+				os.Exit(1)
+			}
+			i++
+			baseRef = os.Args[i]
+			continue
+		case strings.HasPrefix(arg, "--base="):
+			baseRef = strings.TrimPrefix(arg, "--base=")
+			continue
+		}
 		switch arg {
 		case "--dry-run":
 			dryRun = true
@@ -241,7 +256,7 @@ func main() {
 		if len(args) >= 2 {
 			targetDir = args[1]
 		}
-		if err := cmd.RunChanges(targetDir, asJSON); err != nil {
+		if err := cmd.RunChanges(targetDir, asJSON, baseRef); err != nil {
 			ui.Error(err.Error())
 			os.Exit(1)
 		}

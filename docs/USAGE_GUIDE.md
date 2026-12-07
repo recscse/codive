@@ -52,7 +52,7 @@ If you prefer adding the configuration manually to your editor's MCP config:
 
 ---
 
-## 2. The 18 MCP Tools Reference & Usage
+## 2. The 19 MCP Tools Reference & Usage
 
 ### 1. `pack_feature_context` (One-Shot Feature Discovery with Attention U-Curve)
 - **Description**: Bundles related routes, data models, schemas, skeletons, and test suites for a feature keyword into a single compressed context summary. Features **Subword Intent Decomposition** (maps conceptual terms like `login` or `rate limit` to actual codebase symbols like `VerifyCredentials` or `ThrottleRequests`) and formats context using **Karpathy's Attention U-Curve** (interfaces and decisions at the top priming anchor, target functions and test assertions at the bottom recency anchor).

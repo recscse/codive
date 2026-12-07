@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/recscse/codive/internal/db"
 )
@@ -107,8 +109,34 @@ func TraverseExecutionFlow(ctx context.Context, database *sql.DB, startID string
 		}
 	}
 
-	// Discover associated unit tests
-	relatedTests, _ := findTestsForNode(ctx, database, *startNode)
+	// Tests of the entry point, then tests with explicit evidence for any step.
+	// Explicit links carry how they were established; name matching is the fallback.
+	relatedTests, _ := explicitTests(ctx, database, startNode.ID)
+	if len(relatedTests) == 0 {
+		relatedTests, _ = findTestsForNode(ctx, database, *startNode)
+	}
+	for i := range relatedTests {
+		annotate(&relatedTests[i], "covers", stepName(*startNode))
+	}
+	for _, st := range steps[min(1, len(steps)):] {
+		tests, _ := explicitTests(ctx, database, st.Node.ID)
+		for _, t := range tests {
+			if !containsNode(relatedTests, t.ID) {
+				annotate(&t, "covers", stepName(st.Node))
+				relatedTests = append(relatedTests, t)
+			}
+		}
+	}
+
+	// Calls along the path the graph could not follow.
+	var unresolved []string
+	for _, st := range steps {
+		if u := st.Node.Metadata["unresolved_calls"]; u != "" {
+			for _, line := range strings.Split(u, "\n") {
+				unresolved = append(unresolved, fmt.Sprintf("%s (%s): %s", stepName(st.Node), st.Node.FilePath, line))
+			}
+		}
+	}
 
 	return &ExecutionFlow{
 		EntryPoint:   *startNode,
@@ -117,8 +145,66 @@ func TraverseExecutionFlow(ctx context.Context, database *sql.DB, startID string
 		MaxDepth:     maxDepth,
 		BranchPoints: branchPoints,
 		RelatedTests: relatedTests,
+		Unresolved:   unresolved,
 	}, nil
 }
+
+// stepName is a node's label qualified by its class when it has one.
+func stepName(n Node) string {
+	if c := n.Metadata["class"]; c != "" && n.Kind != KindEndpoint {
+		return c + "." + n.Label
+	}
+	return n.Label
+}
+
+func annotate(n *Node, key, value string) {
+	if n.Metadata == nil {
+		n.Metadata = map[string]string{}
+	}
+	n.Metadata[key] = value
+}
+
+// explicitTests returns the tests linked to a node by a TESTS edge, with how
+// each link was established.
+func explicitTests(ctx context.Context, database *sql.DB, id string) ([]Node, error) {
+	rows, err := database.QueryContext(ctx, `
+		SELECT gn.id, gn.kind, gn.label, gn.file_path, gn.line_number, gn.end_line_number, gn.language, gn.signature, gn.metadata_json,
+			ge.evidence, ge.confidence, ge.metadata_json
+		FROM graph_edges ge
+		JOIN graph_nodes gn ON ge.source_id = gn.id
+		WHERE ge.target_id = ? AND ge.kind = 'TESTS'
+		ORDER BY ge.confidence DESC, gn.file_path, gn.line_number;
+	`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Node
+	for rows.Next() {
+		var t Node
+		var kind, meta, evid, edgeMeta string
+		var conf float64
+		if err := rows.Scan(&t.ID, &kind, &t.Label, &t.FilePath, &t.LineNumber, &t.EndLineNumber, &t.Language, &t.Signature, &meta, &evid, &conf, &edgeMeta); err != nil {
+			return nil, err
+		}
+		t.Kind = NodeKind(kind)
+		if meta != "" {
+			_ = json.Unmarshal([]byte(meta), &t.Metadata)
+		}
+		e := Edge{Evidence: EvidenceType(evid)}
+		if edgeMeta != "" {
+			_ = json.Unmarshal([]byte(edgeMeta), &e.Metadata)
+		}
+		annotate(&t, "test_link", EdgeResolution(e))
+		annotate(&t, "test_link_confidence", fmt.Sprintf("%.2f", conf))
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// maxImpactHops bounds the upward search for entry points and the tests that
+// reach the target through its callers.
+const maxImpactHops = 6
 
 // AnalyzeImpact generates an interactive blast radius sub-graph for a target symbol.
 func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*ImpactReport, error) {
@@ -127,13 +213,44 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 		return nil, fmt.Errorf("target node not found: %w", err)
 	}
 
-	// Direct callers
+	// Direct callers, including callers of the supertype methods the target
+	// implements: a call through the interface can reach it.
 	directEdges, err := getIncomingEdges(ctx, database, targetID)
 	if err != nil {
 		return nil, err
 	}
+	viaSuper := make(map[string]string) // caller id -> supertype method label
+	var superIDs []string
+	if out, err := getOutgoingEdges(ctx, database, targetID); err == nil {
+		for _, e := range out {
+			if e.Kind != EdgeImplements || e.Confidence < minTraversalConfidence {
+				continue
+			}
+			super, err := getNodeByID(ctx, database, e.TargetID)
+			if err != nil || super.Kind == KindClass || super.Kind == KindInterface {
+				continue
+			}
+			superIDs = append(superIDs, e.TargetID)
+			superEdges, _ := getIncomingEdges(ctx, database, e.TargetID)
+			for _, se := range superEdges {
+				if se.Kind == EdgeCalls && se.SourceID != targetID {
+					se.Metadata = map[string]string{"resolution": "via-supertype"}
+					directEdges = append(directEdges, se)
+					viaSuper[se.SourceID] = stepName(*super)
+				}
+			}
+		}
+	}
 
 	var directCallers []Node
+	callerResolutions := make(map[string]int)
+	counted := make(map[string]bool)
+	for _, e := range directEdges {
+		if isCallerEdge(e) && !counted[e.SourceID] {
+			counted[e.SourceID] = true
+			callerResolutions[EdgeResolution(e)]++
+		}
+	}
 	directMap := make(map[string]bool)
 	impactedFilesMap := make(map[string]bool)
 	if targetNode.FilePath != "" {
@@ -151,6 +268,7 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 		if isTestPath(caller.FilePath) {
 			if !seenTests[caller.ID] {
 				seenTests[caller.ID] = true
+				annotate(caller, "reason", "calls "+stepName(*targetNode))
 				callingTests = append(callingTests, *caller)
 			}
 			return nil, false
@@ -165,6 +283,9 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 	for _, e := range directEdges {
 		if isCallerEdge(e) && !directMap[e.SourceID] {
 			if caller, ok := classify(e.SourceID); ok {
+				if s := viaSuper[caller.ID]; s != "" {
+					annotate(caller, "reason", "calls "+s+", which this implements")
+				}
 				directCallers = append(directCallers, *caller)
 			}
 		}
@@ -197,10 +318,24 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 	for f := range impactedFilesMap {
 		impactedFiles = append(impactedFiles, f)
 	}
+	sort.Strings(impactedFiles)
 
 	// Tests
 	tests, _ := findTestsForNode(ctx, database, *targetNode)
+	for i := range tests {
+		if tests[i].Metadata["reason"] == "" {
+			annotate(&tests[i], "reason", "linked to "+stepName(*targetNode))
+		}
+	}
 	for _, t := range callingTests {
+		if !containsNode(tests, t.ID) {
+			tests = append(tests, t)
+		}
+	}
+
+	// Entry points and the tests of everything on the way up to them.
+	entryPoints, upTests := upstream(ctx, database, append([]string{targetID}, superIDs...))
+	for _, t := range upTests {
 		if !containsNode(tests, t.ID) {
 			tests = append(tests, t)
 		}
@@ -213,7 +348,105 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 		Transitive:    transitiveCallers,
 		ImpactedFiles: impactedFiles,
 		TestsToRun:    tests,
+
+		CallerResolutions: callerResolutions,
+		EntryPoints:       entryPoints,
+		PossibleCallers:   possibleCallers(ctx, database, *targetNode),
 	}, nil
+}
+
+// upstream walks caller edges up from start, at most maxImpactHops, and
+// returns the entry points reached (endpoints, schedulers) and the tests
+// explicitly linked to any node on the way, each with the reason.
+func upstream(ctx context.Context, database *sql.DB, start []string) (entries, tests []Node) {
+	seen := make(map[string]bool)
+	frontier := start
+	for _, id := range start {
+		seen[id] = true
+	}
+	seenTest := make(map[string]bool)
+	for hop := 0; hop <= maxImpactHops && len(frontier) > 0; hop++ {
+		var next []string
+		for _, id := range frontier {
+			node, err := getNodeByID(ctx, database, id)
+			if err != nil {
+				continue
+			}
+			if node.Kind == KindEndpoint || node.Kind == KindScheduler {
+				entries = append(entries, *node)
+			}
+			if hop > 0 {
+				ts, _ := explicitTests(ctx, database, id)
+				for _, t := range ts {
+					if !seenTest[t.ID] {
+						seenTest[t.ID] = true
+						annotate(&t, "reason", fmt.Sprintf("tests %s, which reaches the target (%d hop(s))", stepName(*node), hop))
+						tests = append(tests, t)
+					}
+				}
+			}
+			in, _ := getIncomingEdges(ctx, database, id)
+			for _, e := range in {
+				if (isCallerEdge(e) || e.Kind == EdgeSchedules) && !seen[e.SourceID] {
+					seen[e.SourceID] = true
+					next = append(next, e.SourceID)
+				}
+			}
+		}
+		frontier = next
+	}
+	return entries, tests
+}
+
+// possibleCallers lists call sites recorded as unresolved whose method name
+// is the target's: the graph cannot say whether they call it.
+func possibleCallers(ctx context.Context, database *sql.DB, target Node) []string {
+	if target.Kind != KindMethod && target.Kind != KindFunction {
+		return nil
+	}
+	pattern := "%." + target.Label + "()%"
+	rows, err := database.QueryContext(ctx, `
+		SELECT label, file_path, metadata_json FROM graph_nodes
+		WHERE metadata_json LIKE '%unresolved_calls%' AND metadata_json LIKE ?;`, pattern)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var label, file, meta string
+		if rows.Scan(&label, &file, &meta) != nil {
+			continue
+		}
+		var md map[string]string
+		if json.Unmarshal([]byte(meta), &md) != nil {
+			continue
+		}
+		for _, line := range strings.Split(md["unresolved_calls"], "\n") {
+			if strings.Contains(line, "."+target.Label+"()") {
+				name := label
+				if c := md["class"]; c != "" {
+					name = c + "." + label
+				}
+				out = append(out, fmt.Sprintf("%s (%s) %s", name, file, line))
+			}
+		}
+	}
+	return out
+}
+
+// EdgeResolution says how an edge was established. Edges from the tree-sitter
+// pass carry it in their metadata. The rest come from the Go type checker:
+// "type-checked" when the target is certain, "inferred" for guesses such as
+// interface implementers.
+func EdgeResolution(e Edge) string {
+	if r := e.Metadata["resolution"]; r != "" {
+		return r
+	}
+	if e.Evidence == EvidenceDirect {
+		return "type-checked"
+	}
+	return "inferred"
 }
 
 func containsNode(nodes []Node, id string) bool {
