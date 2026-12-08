@@ -298,6 +298,52 @@ func TestInstallHooksKeepsExistingHooks(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(hooks, "post-checkout")); !os.IsNotExist(err) {
 		t.Error("undo should delete hooks codive created")
 	}
+	if _, err := os.Stat(filepath.Join(hooks, "commit-msg")); !os.IsNotExist(err) {
+		t.Error("undo should delete the Codive-created commit-msg hook")
+	}
+}
+
+func TestCommitMsgHookRunsBeforeExistingEarlyExit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("POSIX shell not available")
+	}
+	repo := t.TempDir()
+	init := exec.Command("git", "init", "-q")
+	init.Dir = repo
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	hooks := filepath.Join(repo, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0755); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(hooks, "commit-msg")
+	userHook := "#!/bin/sh\\nexit 0\\n"
+	if err := os.WriteFile(hook, []byte(userHook), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunInstallHooks(repo, false, false); err != nil {
+		t.Fatalf("install hooks: %v", err)
+	}
+	message := filepath.Join(t.TempDir(), "COMMIT_EDITMSG")
+	if err := os.WriteFile(message, []byte("not conventional\\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", hook, message)
+	cmd.Dir = repo
+	if err := cmd.Run(); err == nil {
+		t.Fatal("non-conventional message passed because existing hook exited early")
+	}
+	data, err := os.ReadFile(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "#!/bin/sh\\n# codive:start") || !strings.Contains(string(data), userHook) {
+		t.Fatalf("Codive validator should run after the shebang and preserve the existing hook: %s", data)
+	}
 }
 
 func TestSetupInstallsCommitMessageHook(t *testing.T) {
