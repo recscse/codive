@@ -1,0 +1,16 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/shop
+    username: shop
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+shop:
+  orders:
+    max-items: 50
+    default-currency: EUR
+
+payment:
+  stripe:
+    api-key: ${STRIPE_KEY}

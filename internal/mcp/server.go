@@ -569,17 +569,22 @@ func (s *Server) handleRequest(ctx context.Context, req JSONRPCRequest) *JSONRPC
 		tools := []Tool{
 			{
 				Name:        "get_execution_flow",
-				Description: "Trace the multi-hop forward execution pathway from an API endpoint, HTTP handler, or function down to database/callee calls with call depth, branching, and test suite discovery.",
+				Description: "Trace the multi-hop forward execution pathway from an API endpoint, HTTP handler, or function down to database/callee calls with call depth, branching, and test suite discovery. Each hop carries its evidence (edge kind, how it was resolved, confidence, source line); calls that could not be resolved along the path are listed rather than guessed.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"node_id": map[string]any{
 							"type":        "string",
-							"description": "Identifier of the starting node (e.g. 'endpoint:GET:/api/users' or 'sym:pkg/auth.go:Login:24')",
+							"description": "Where to start: a node ID ('endpoint:GET:/api/users', 'sym:pkg/auth.go:Login:24'), an endpoint ('GET /api/orders/{id}' or a concrete 'GET /api/orders/42'), or a symbol ('OrderController.getOrder', 'Login')",
 						},
 						"depth": map[string]any{
 							"type":        "integer",
 							"description": "Maximum call depth to traverse (default 6)",
+						},
+						"format": map[string]any{
+							"type":        "string",
+							"enum":        []string{"json", "text"},
+							"description": "'json' (default) returns the flow object; 'text' returns a readable trace with the evidence for each hop",
 						},
 						"workspace_path": map[string]any{
 							"type":        "string",
@@ -587,6 +592,34 @@ func (s *Server) handleRequest(ctx context.Context, req JSONRPCRequest) *JSONRPC
 						},
 					},
 					"required": []string{"node_id"},
+				},
+			},
+			{
+				Name:        "get_relationships",
+				Description: "STRUCTURAL GRAPH QUERY. Answers questions find_symbol and find_references can't: implementations of an interface or method, subclasses, supertypes, injected dependencies and their dependents (Spring DI), REST endpoints with their handlers and security rules, Spring components, JPA entities and their tables/relations, configuration keys, and the tests linked to a symbol. Every result names how it was established and its confidence.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"relation": map[string]any{
+							"type":        "string",
+							"enum":        graph.RelationNames,
+							"description": "What to find. endpoints/components/entities/config list everything (symbol filters by name); the others need a symbol",
+						},
+						"symbol": map[string]any{
+							"type":        "string",
+							"description": "A type, method or endpoint: 'OrderService', 'OrderService.placeOrder', 'GET /api/orders/{id}'. Optional filter for the listing relations",
+						},
+						"format": map[string]any{
+							"type":        "string",
+							"enum":        []string{"text", "json"},
+							"description": "'text' (default) or 'json'",
+						},
+						"workspace_path": map[string]any{
+							"type":        "string",
+							"description": "Optional path to target repository root",
+						},
+					},
+					"required": []string{"relation"},
 				},
 			},
 			{
@@ -1019,9 +1052,16 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		if err := graph.EnsureFresh(ctx, targetDB, targetDir); err != nil {
 			return nil, err
 		}
-		flow, err := graph.TraverseExecutionFlow(ctx, targetDB, nodeID, maxDepth)
+		startID, err := graph.ResolveNodeRef(ctx, targetDB, nodeID)
 		if err != nil {
 			return nil, err
+		}
+		flow, err := graph.TraverseExecutionFlow(ctx, targetDB, startID, maxDepth)
+		if err != nil {
+			return nil, err
+		}
+		if f, _ := args["format"].(string); f == "text" {
+			return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: graph.FormatFlow(flow)}}}, nil
 		}
 		outBytes, _ := json.MarshalIndent(flow, "", "  ")
 		return &ToolCallResult{
@@ -1030,6 +1070,25 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 				Text: string(outBytes),
 			}},
 		}, nil
+
+	case "get_relationships":
+		relation, _ := args["relation"].(string)
+		symbol, _ := args["symbol"].(string)
+		if strings.TrimSpace(relation) == "" {
+			return nil, fmt.Errorf("relation is required: one of %s", strings.Join(graph.RelationNames, ", "))
+		}
+		if err := graph.EnsureFresh(ctx, targetDB, targetDir); err != nil {
+			return nil, err
+		}
+		items, err := graph.Relationships(ctx, targetDB, relation, symbol)
+		if err != nil {
+			return nil, err
+		}
+		text := graph.FormatRelationships(relation, symbol, items)
+		if f, _ := args["format"].(string); f == "json" {
+			text = graph.MarshalRelationships(items)
+		}
+		return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: text}}}, nil
 
 	case "get_codebase_graph":
 		limit := 2000
@@ -1251,7 +1310,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 
 		if len(syms) == 0 {
 			return &ToolCallResult{
-				Content: []ContentItem{{Type: "text", Text: fmt.Sprintf("No symbols found matching '%s'", query)}},
+				Content: []ContentItem{{Type: "text", Text: s.symbolNotFound(ctx, targetDB, targetDir, query)}},
 			}, nil
 		}
 
@@ -1359,13 +1418,19 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 				declared[fmt.Sprintf("%s:%d", d.FilePath, d.LineNumber)] = true
 			}
 		}
+		// How each call was resolved, when the stored graph is current. Reads
+		// only; it never rebuilds the graph.
+		var resolved map[string]graph.CallResolution
+		if name == "find_callers" {
+			resolved, _ = graph.CallResolutions(ctx, targetDB, symbol)
+		}
 		currentFile := ""
 		for _, ref := range refs {
 			if ref.FilePath != currentFile {
 				currentFile = ref.FilePath
 				sb.WriteString(fmt.Sprintf("**%s** [%s]\n", ref.FilePath, classifyRefRole(ref.FilePath)))
 			}
-			note := ""
+			note := graph.CallerNote(resolved, ref.FilePath, ref.LineNumber)
 			if declared[fmt.Sprintf("%s:%d", ref.FilePath, ref.LineNumber)] {
 				note = "  ← definition"
 			}
@@ -1384,6 +1449,12 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		symbol, _ := args["symbol"].(string)
 		if strings.TrimSpace(symbol) == "" {
 			return nil, fmt.Errorf("symbol argument is required")
+		}
+
+		// Languages with a resolved call graph (Java) answer from it, with the
+		// evidence for each call; the rest use the symbol index.
+		if text, ok := graphCallees(ctx, targetDB, targetDir, symbol); ok {
+			return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: text}}}, nil
 		}
 
 		callees, err := db.FindCallees(ctx, targetDB, symbol)
@@ -1416,15 +1487,22 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		if err != nil {
 			return nil, err
 		}
+		// Tests the graph links to the symbol by evidence (calls, requests to
+		// its endpoint, @WebMvcTest, @InjectMocks), before name matches.
+		linked := graphTests(ctx, targetDB, targetDir, target)
 
 		if len(tests) == 0 {
+			if linked != "" {
+				return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: linked}}}, nil
+			}
 			return &ToolCallResult{
 				Content: []ContentItem{{Type: "text", Text: fmt.Sprintf("No test files found for '%s'", target)}},
 			}, nil
 		}
 
 		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("Found %d test suite(s) for '%s':\n\n", len(tests), target))
+		sb.WriteString(linked)
+		sb.WriteString(fmt.Sprintf("Found %d test suite(s) for '%s' by name:\n\n", len(tests), target))
 		for i, t := range tests {
 			sb.WriteString(fmt.Sprintf("%d. 🧪 %s\n", i+1, t.TestFilePath))
 			for _, name := range t.TestNames {
