@@ -54,7 +54,7 @@ graph TB
     end
 
     subgraph Core Engine
-        ROUTER["15-Tool MCP Router & Dispatcher"]
+        ROUTER["18-Tool MCP Router & Dispatcher"]
         DRIFT["Line-Number Drift Protection Engine"]
         SKELETON["Code Skeletonizer Engine"]
         BLAST["PR Blast Radius Impact Engine"]
