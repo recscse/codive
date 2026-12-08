@@ -137,7 +137,22 @@ func upsertHook(path, body string, dryRun, undo bool) (string, error) {
 		if strings.HasPrefix(first, "#!") && !strings.Contains(first, "sh") {
 			return "", fmt.Errorf("existing hook is not a shell script (%s); add Codive's hook logic to it yourself", first)
 		}
-		out = strings.TrimRight(text, "\n") + "\n\n" + block
+		if filepath.Base(path) == "commit-msg" {
+			// Run Codive's validator immediately after the shebang, before an
+			// existing hook can exit early and accidentally bypass enforcement.
+			lines := strings.SplitN(text, "\n", 2)
+			if strings.HasPrefix(lines[0], "#!") {
+				rest := ""
+				if len(lines) == 2 {
+					rest = lines[1]
+				}
+				out = lines[0] + "\n" + block + rest
+			} else {
+				out = block + text
+			}
+		} else {
+			out = strings.TrimRight(text, "\n") + "\n\n" + block
+		}
 		status = "added to existing hook"
 	}
 	if dryRun {
