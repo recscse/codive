@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.0](https://github.com/recscse/codive/compare/v1.5.0...v1.6.0) (2026-12-08)
+
+
+### Features
+
+* **agent:** enforce coding workflow and conventional commits ([5f786d2](https://github.com/recscse/codive/commit/5f786d270eab94b39f2fc53cd3d34639281ce392))
+* **agent:** guide agents through verified coding and release workflow ([99ddbf3](https://github.com/recscse/codive/commit/99ddbf31aa8dd5e5890f275573bed125e3986a28))
+* **ci:** enforce conventional commit subjects in pull requests ([0cace9d](https://github.com/recscse/codive/commit/0cace9d7f74a2a1ac2463b5bbde5afb1016bc589))
+* **hooks:** validate conventional commit messages ([7e5205e](https://github.com/recscse/codive/commit/7e5205edecb7b59277efc5d1fc83a449b02133cb))
+* **setup:** install commit policy hooks automatically ([12648bf](https://github.com/recscse/codive/commit/12648bfe7fdbefffe75a4c6e4c85955346ddd111))
+
+
+### Bug Fixes
+
+* **agent:** preserve newlines in generated workflow guidance ([3607d08](https://github.com/recscse/codive/commit/3607d080cabd561d64f075fa339c535b906fa9a1))
+* **ci:** correct conventional commit title validation ([b132750](https://github.com/recscse/codive/commit/b132750505d4d9d191365deb2d456e1194f76da4))
+* **ci:** correct conventional commit title validation ([95176f2](https://github.com/recscse/codive/commit/95176f25f97922e32a9a59580aadedebbdbc1c97))
+* **ci:** validate conventional titles with portable regex ([7dcd7ac](https://github.com/recscse/codive/commit/7dcd7ac0eafcaf8ea3aeb0f2db715520fd568f40))
+* **hooks:** run commit validation before existing hook exits ([45a0006](https://github.com/recscse/codive/commit/45a00066649bc3c9a8fb263fd6d33fb7f8e7e262))
+* **setup:** auto-approve read-only relationship query ([1fe52b9](https://github.com/recscse/codive/commit/1fe52b950b82f3b94fc07d1fe0391f4df313d8b3))
+* **test:** assert preserved hook body after validator insertion ([76f58e5](https://github.com/recscse/codive/commit/76f58e502f5f6c4c0beff17ddb82250e8bde7797))
+* **test:** correct commit hook test error assignment ([1791e4b](https://github.com/recscse/codive/commit/1791e4bccac3eff379a13f3b7b41203641e7b9de))
+* **test:** match preserved hook newline correctly ([b3fbc25](https://github.com/recscse/codive/commit/b3fbc2502231c05c69f67748fabb50cac63a9236))
+* **test:** use real newlines in existing hook fixture ([d1a77c8](https://github.com/recscse/codive/commit/d1a77c8b9a3b2aab988349d17235375c1109f458))
+* **test:** validate release-please asset naming contract ([3563ea6](https://github.com/recscse/codive/commit/3563ea6457b14cdd8cc0c692730dc1cea2e92f83))
+
 ## [Unreleased]
 
 ## [v1.5.0] - 2026-12-08
