@@ -321,7 +321,7 @@ func TestCommitMsgHookRunsBeforeExistingEarlyExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	hook := filepath.Join(hooks, "commit-msg")
-	userHook := "#!/bin/sh\\nexit 0\\n"
+	userHook := "#!/bin/sh\nexit 0\n"
 	if err := os.WriteFile(hook, []byte(userHook), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestCommitMsgHookRunsBeforeExistingEarlyExit(t *testing.T) {
 		t.Fatalf("install hooks: %v", err)
 	}
 	message := filepath.Join(t.TempDir(), "COMMIT_EDITMSG")
-	if err := os.WriteFile(message, []byte("not conventional\\n"), 0600); err != nil {
+	if err := os.WriteFile(message, []byte("not conventional\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("sh", hook, message)
@@ -341,7 +341,7 @@ func TestCommitMsgHookRunsBeforeExistingEarlyExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), "#!/bin/sh\\n# codive:start") || !strings.Contains(string(data), userHook) {
+	if !strings.HasPrefix(string(data), "#!/bin/sh\n# codive:start") || !strings.Contains(string(data), userHook) {
 		t.Fatalf("Codive validator should run after the shebang and preserve the existing hook: %s", data)
 	}
 }
