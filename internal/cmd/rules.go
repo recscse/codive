@@ -176,4 +176,13 @@ const codiveGuidance = "## Code navigation with codive (MCP)\n" +
 	"\n" +
 	"Results marked \"MORE EXIST\" or \"showing N of M\" are partial: raise `limit` or narrow the query before drawing conclusions.\n" +
 	"Plain text search (grep/rg) is still the right tool for literal strings, log or error messages, config values, and files codive doesn't parse.\n" +
-	"Record lasting design decisions with `save_decision` so later sessions can find them.\n"
+	"Record lasting design decisions with `save_decision` so later sessions can find them.\\n" +
+	"\\n" +
+	"## Required coding-agent workflow\\n" +
+	"1. Before editing, read the repository's AGENTS.md and other applicable project instructions; use `get_repo_map` and `pack_feature_context` to understand the relevant area.\\n" +
+	"2. Before changing a symbol or contract, inspect its callers/references and locate its tests with `find_callers`, `find_references`, `blast_radius` and `find_tests_for`. Check graph coverage limits for the language; an empty result is not proof that no callers exist.\\n" +
+	"3. Make the smallest coherent change. Add or update tests for changed behavior, then run the repository's documented build, test and lint commands. Do not claim checks passed unless they were run successfully.\\n" +
+	"4. Before committing, review `get_git_changes` and the actual diff. Do not commit unrelated changes, generated indexes, credentials or secrets.\\n" +
+	"5. Use Conventional Commit subjects for every commit and pull-request title: `feat(scope): ...`, `fix(scope): ...`, `perf(scope): ...`, `docs: ...`, `test: ...`, `refactor: ...`, `ci: ...`, or `chore: ...`. Add `!` after the type/scope for a breaking change.\\n" +
+	"6. Never manually bump `Version` in `main.go` or write release-version headings in `CHANGELOG.md`; Release Please calculates the SemVer version and maintains the changelog from Conventional Commit PR titles.\\n" +
+	"7. Use a feature branch and open a pull request. A PR title that is not Conventional Commit format will fail CI.\\n"
