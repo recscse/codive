@@ -341,7 +341,7 @@ func TestCommitMsgHookRunsBeforeExistingEarlyExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), "#!/bin/sh\n# codive:start") || !strings.Contains(string(data), "exit 0\\n") {
+	if !strings.HasPrefix(string(data), "#!/bin/sh\n# codive:start") || !strings.Contains(string(data), "exit 0\n") {
 		t.Fatalf("Codive validator should run after the shebang and preserve the existing hook: %s", data)
 	}
 }
