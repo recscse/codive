@@ -356,7 +356,7 @@ func TestCommitMsgHookEnforcesConventionalCommits(t *testing.T) {
 			}
 			cmd := exec.Command(shell, hook, message)
 			cmd.Dir = repo
-			err := cmd.Run()
+			err = cmd.Run()
 			if (err == nil) != tc.wantOK {
 				t.Errorf("hook error = %v, want success %v", err, tc.wantOK)
 			}
