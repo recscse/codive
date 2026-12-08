@@ -438,7 +438,7 @@ func TestReadOnlyToolsIncludeAllGraphQueries(t *testing.T) {
 		}
 		approved[name] = true
 	}
-	for _, name := range []string{"get_codebase_graph", "get_execution_flow"} {
+	for _, name := range []string{"get_codebase_graph", "get_execution_flow", "get_relationships"} {
 		if !approved[name] {
 			t.Errorf("%s is read-only but missing from the auto-approval list", name)
 		}
