@@ -1,7 +1,7 @@
 name: Release check
 
 # Release Please derives versions from Conventional Commit pull-request titles.
-# Use feat/fix/perf for shipped changes; docs/chore/test/ci do not publish a release.
+# Validate both the title (release signal) and branch commit subjects (agent/human discipline).
 
 on:
   pull_request:
@@ -26,3 +26,29 @@ jobs:
             exit 1
           fi
           echo "Conventional Commit title accepted: $PR_TITLE"
+
+  conventional-commits:
+    name: Conventional commit subjects
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Validate every branch commit subject
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git log --no-merges --format=%s "${BASE_SHA}..${HEAD_SHA}" > /tmp/commit-subjects.txt
+          if [ ! -s /tmp/commit-subjects.txt ]; then
+            echo "::error::No commits found in the pull request range."
+            exit 1
+          fi
+          while IFS= read -r SUBJECT; do
+            if ! printf '%s' "$SUBJECT" | grep -Eq '^(feat|fix|perf|refactor|revert|docs|build|ci|test|chore)([(][^)]*[)])?!?: .+'; then
+              echo "::error title=Non-Conventional commit::Invalid commit subject: $SUBJECT"
+              exit 1
+            fi
+            echo "Accepted: $SUBJECT"
+          done < /tmp/commit-subjects.txt
