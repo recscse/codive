@@ -347,10 +347,14 @@ func TestCommitMsgHookEnforcesConventionalCommits(t *testing.T) {
 	} {
 		t.Run(tc.subject, func(t *testing.T) {
 			message := filepath.Join(t.TempDir(), "COMMIT_EDITMSG")
-			if err := os.WriteFile(message, []byte(tc.subject+"\\n"), 0600); err != nil {
+			if err := os.WriteFile(message, []byte(tc.subject+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(hook, message)
+			shell, err := exec.LookPath("sh")
+			if err != nil {
+				t.Skip("POSIX shell not available")
+			}
+			cmd := exec.Command(shell, hook, message)
 			cmd.Dir = repo
 			err := cmd.Run()
 			if (err == nil) != tc.wantOK {
