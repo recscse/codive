@@ -363,14 +363,14 @@ func TestReleaseAssetNamesMatchWorkflowAndInstallers(t *testing.T) {
 		}
 		return string(b)
 	}
-	wf := read(".github/workflows/release.yml")
+	wf := read(".github/workflows/release-please.yml")
 	for _, want := range []string{
 		`codive_${TAG_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}.zip`,
 		`codive_${TAG_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz`,
 		`.sha256`,
 	} {
 		if !strings.Contains(wf, want) {
-			t.Errorf("release.yml no longer produces %q", want)
+			t.Errorf("release-please.yml no longer produces %q", want)
 		}
 	}
 	for file, want := range map[string]string{

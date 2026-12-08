@@ -24,7 +24,7 @@ var readOnlyTools = []string{
 	"get_repo_map", "find_symbol", "find_references", "find_callers", "find_callees",
 	"find_tests_for", "get_file_skeleton", "read_file_context", "read_symbol", "search_code",
 	"pack_feature_context", "blast_radius", "get_git_changes", "get_decisions", "find_files",
-	"get_codebase_graph", "get_execution_flow",
+	"get_codebase_graph", "get_execution_flow", "get_relationships",
 }
 
 // setupEnv holds everything setup reads from the machine, so tests can point
@@ -213,9 +213,9 @@ type setupAction struct {
 // risking the user's content (comments, trailing commas, invalid JSON).
 var errNeedsManualEdit = errors.New("needs manual edit")
 
-// RunSetup registers codive with every detected AI client and installs agent
-// guidance. dryRun reports what would change without writing; undo removes
-// what setup added.
+// RunSetup registers codive with every detected AI client, installs agent
+// guidance, and configures Git hooks in repositories. dryRun reports planned
+// changes without writing; undo removes only what setup added.
 func RunSetup(targetDir string, dryRun, undo bool) error {
 	absTarget, err := filepath.Abs(targetDir)
 	if err != nil {
@@ -246,6 +246,17 @@ func RunSetup(targetDir string, dryRun, undo bool) error {
 	ruleActions := applyAgentRules(absTarget, env, dryRun, undo)
 	for _, a := range ruleActions {
 		fmt.Printf("  %s %s\n", ui.GreenBold.Sprint("✔ Rule "+a.Status+":"), ui.Dim.Sprint(a.Path))
+	}
+
+	// In a Git repository, setup also installs the local commit-message guard.
+	// This makes Conventional Commit rules effective for both people and agents;
+	// the pull-request workflow remains the authoritative remote enforcement.
+	if _, hookErr := gitHooksDir(absTarget); hookErr == nil {
+		if err := RunInstallHooks(absTarget, dryRun, undo); err != nil {
+			return fmt.Errorf("failed to configure Git hooks: %w", err)
+		}
+	} else if !undo {
+		ui.Warning("Git hooks not installed because the target is not a Git repository.")
 	}
 
 	if dirExists(filepath.Join(env.Home, ".continue")) && !undo {

@@ -17,7 +17,7 @@ When AI coding assistants (Claude Code, Cursor, Google Antigravity, VS Code, Win
 2. **Slow, Blind Grep**: Raw regex searches take seconds on large repos and lack cross-file caller awareness, causing agents to break downstream API contracts.
 3. **Fuzzy Vector Drift**: Vector embeddings guess approximate semantic similarity rather than deterministic syntactic truth, hallucinating caller connections.
 
-`codive` indexes supported declarations and source text into a local SQLite database (WAL mode), then exposes **19 MCP tools** for symbol lookup, code search, context packing, and repository navigation. Go uses a type-checked graph and Java adds resolved call relationships; other supported languages provide symbol extraction, not equivalent call-edge coverage.
+`codive` indexes supported declarations and source text into a local SQLite database (WAL mode), then exposes **18 MCP tools** for symbol lookup, code search, context packing, and repository navigation. Go uses a type-checked graph and Java adds resolved call relationships; other supported languages provide symbol extraction, not equivalent call-edge coverage.
 
 ---
 
@@ -29,7 +29,7 @@ Running `codive init` or `codive serve` produces three deterministic local asset
    A local SQLite database storing indexed file text, extracted symbols, search indexes, and Go call-graph data. Codive does not upload the index to a Codive-hosted service.
 2. **`codive web` (Local Code Explorer)**:
    An embedded HTTP server at `http://127.0.0.1:7890` with symbol search, a package map, callers and callees, execution flow, blast radius, and a live source view. It works offline; use `--port` to change the port.
-3. **19 MCP Tools**:
+3. **18 MCP Tools**:
    Auto-registers seamlessly into Claude Code, Cursor, Antigravity, and VS Code with one command (`codive setup`).
 
 ---
@@ -197,9 +197,11 @@ It edits only codive's own entry, so your other MCP servers, their `env` setting
 
 It also adds a short "how to use codive" section to your agent instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules/codive.mdc`, …), inside `<!-- codive:start -->` / `<!-- codive:end -->` markers. Your own instructions in those files are not touched.
 
+When run inside a Git repository, `codive setup` also installs a local `commit-msg` hook that validates Conventional Commit subjects, alongside the existing background re-index hooks. GitHub Actions independently validates PR titles and commit subjects, so repository enforcement does not rely only on local hooks.
+
 ```bash
-codive setup --dry-run   # show what would change, without writing anything
-codive setup --undo      # remove everything setup added
+codive setup --dry-run   # show MCP, agent-rule and Git-hook changes without writing
+codive setup --undo      # remove only what setup added
 ```
 
 ### 3. Check that it works
@@ -212,7 +214,7 @@ The first time a client opens a repository, codive builds its index in the backg
 
 ---
 
-## 🛠️ The 19 MCP Tools
+## 🛠️ The 18 MCP Tools
 
 When running as an MCP server (`codive serve`), your AI coding agent has access to:
 
@@ -260,7 +262,7 @@ codive diff [path]           # AST-aware summary of uncommitted git changes
 
 # Setup & Configuration
 codive setup [path]          # Auto-configure MCP for installed AI agents
-codive install-hooks [path]  # Install Git post-commit & post-checkout sync hooks
+codive install-hooks [path]  # Install Conventional Commit + Git index-sync hooks
 codive init-rules [path]     # Auto-generate AI agent architecture rules files
 
 # Diagnostics & Info

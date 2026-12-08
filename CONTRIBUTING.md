@@ -56,19 +56,20 @@ To expose a new MCP tool to AI agents:
 
 ## 🔀 Pull Request Process
 
-1. **Fork** the repository and create your branch from `main`:
+1. Create a feature branch from `main`:
    ```bash
    git checkout -b feat/my-amazing-feature
    ```
-2. **Commit** your changes with clear semantic messages:
+2. Use Conventional Commit subjects for every commit:
    ```bash
-   git commit -m "feat(symbols): add Kotlin AST symbol extractor"
+   git commit -m "feat(symbols): add Kotlin symbol extractor"
    ```
-3. **Push** to your fork:
-   ```bash
-   git push origin feat/my-amazing-feature
-   ```
-4. **Open a Pull Request** against the `main` branch. GitHub Actions will automatically run cross-platform CI tests on Linux, macOS, and Windows.
+3. Open a pull request with a Conventional Commit title, for example:
+   `feat(symbols): add Kotlin symbol extractor`.
+4. Git hooks installed by `codive setup` validate local commit messages. GitHub Actions independently validates both the PR title and commit subjects, so bypassing a local hook does not bypass repository policy.
+5. Before requesting review, run the documented tests, build and lint checks; include the commands and actual results in the PR description.
+
+Supported types include `feat`, `fix`, `perf`, `refactor`, `revert`, `docs`, `build`, `ci`, `test`, and `chore`. Add `!` after the type or scope for a breaking change (for example `feat(api)!: replace the response contract`).
 
 Use a new branch for each change and delete it after the merge. Reusing a merged branch makes the next pull request carry commits that were already reviewed.
 
@@ -76,15 +77,16 @@ Use a new branch for each change and delete it after the merge. Reusing a merged
 
 ## 🚀 Releases
 
-Releases are automatic and follow `Version` in `main.go`:
+Release Please is the single authority for versioning and changelog generation. Do not manually edit `Version` in `main.go`, create release-version headings in `CHANGELOG.md`, or push release tags by hand.
 
-1. A pull request that changes shipped code (Go source other than tests, `go.mod`, `go.sum`) must bump `Version` and move the `## [Unreleased]` notes into a `## [vX.Y.Z]` section of `CHANGELOG.md`. The **Release check** workflow fails the pull request otherwise. Add the `no-release` label to merge a shipped change on purpose without releasing it.
-2. Merging to `main` runs the tests on Linux, macOS and Windows, builds all platforms, publishes the GitHub release with the changelog section as its notes, and then downloads the published files on each OS to check them.
-3. If `Version` already has a release, the run skips publishing and says so: look at the warning and summary on the **Release codive Binaries** run.
+- `feat:` and `feat(scope):` produce a minor release.
+- `fix:` and `perf:` produce a patch release.
+- A breaking change marked with `!` or a `BREAKING CHANGE:` footer produces a major release.
+- `docs:`, `chore:`, `test:`, `ci:`, and `build:` do not trigger a release by default.
 
-Repository settings that make this reliable (they live in GitHub, not in files): protect `main` so it needs a pull request and the checks **Test on ubuntu-latest**, **Test on macos-latest**, **Test on windows-latest** and **Version bump for shipped changes**, and turn on "Automatically delete head branches".
+After a feature PR is merged to `main`, Release Please opens or updates a release PR with the calculated version and generated changelog. Review and merge that release PR to create the tag and GitHub release. The release workflow then runs cross-platform tests, builds the supported binaries, publishes checksums, and verifies the downloaded artifacts.
 
----
+Repository setting required for this flow: under **Settings → Actions → General → Workflow permissions**, enable **Allow GitHub Actions to create and approve pull requests**. Keep `main` protected with required CI and release-check status checks.
 
 ## 📄 License
 By contributing to `codive`, you agree that your contributions will be licensed under the project's [MIT License](LICENSE).
