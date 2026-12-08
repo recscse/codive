@@ -248,6 +248,17 @@ func RunSetup(targetDir string, dryRun, undo bool) error {
 		fmt.Printf("  %s %s\n", ui.GreenBold.Sprint("✔ Rule "+a.Status+":"), ui.Dim.Sprint(a.Path))
 	}
 
+	// In a Git repository, setup also installs the local commit-message guard.
+	// This makes Conventional Commit rules effective for both people and agents;
+	// the pull-request workflow remains the authoritative remote enforcement.
+	if _, hookErr := gitHooksDir(absTarget); hookErr == nil {
+		if err := RunInstallHooks(absTarget, dryRun, undo); err != nil {
+			return fmt.Errorf("failed to configure Git hooks: %w", err)
+		}
+	} else if !undo {
+		ui.Warning("Git hooks not installed because the target is not a Git repository.")
+	}
+
 	if dirExists(filepath.Join(env.Home, ".continue")) && !undo {
 		fmt.Println()
 		ui.Warning("Continue detected: its MCP config format differs per version, so it isn't edited automatically.")
