@@ -51,7 +51,7 @@ jobs:
 
       - name: Upload report and profiles
         if: always() && hashFiles('graph-benchmark.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: codive-real-repository-graph-benchmark-${{ github.run_id }}
           path: |
