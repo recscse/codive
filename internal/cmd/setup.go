@@ -213,9 +213,9 @@ type setupAction struct {
 // risking the user's content (comments, trailing commas, invalid JSON).
 var errNeedsManualEdit = errors.New("needs manual edit")
 
-// RunSetup registers codive with every detected AI client and installs agent
-// guidance. dryRun reports what would change without writing; undo removes
-// what setup added.
+// RunSetup registers codive with every detected AI client, installs agent
+// guidance, and configures Git hooks in repositories. dryRun reports planned
+// changes without writing; undo removes only what setup added.
 func RunSetup(targetDir string, dryRun, undo bool) error {
 	absTarget, err := filepath.Abs(targetDir)
 	if err != nil {
