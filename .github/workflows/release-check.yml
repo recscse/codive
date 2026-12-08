@@ -21,7 +21,7 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          if ! printf '%s\\n' "$PR_TITLE" | grep -Eq '^(feat|fix|perf|refactor|revert|docs|build|ci|test|chore)(\\([^)]*\\))?!?: .+'; then
+          if ! printf '%s\n' "$PR_TITLE" | grep -Eq '^(feat|fix|perf|refactor|revert|docs|build|ci|test|chore)(\([^)]*\))?!?: .+'; then
             echo "::error title=Conventional Commit required::Use '<type>(optional-scope): description' (for example 'feat(java): add Spring relationship analysis'). Use '!' for a breaking change."
             exit 1
           fi
