@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.5.0] - 2026-12-08
+
 ### Added
 - **Java and Spring Boot are understood from the syntax tree, not line patterns.** Java files are parsed with tree-sitter and names are resolved through imports and packages, so the graph now has Java inheritance, overrides, and method calls typed from fields, parameters, locals, `var` initialisers and return types. It also has Spring components and constructor, field, Lombok and `@Bean` injection, `@RestController` endpoints with their handlers, JPA entities, tables and relations, Spring Data repositories with derived, JPQL and native queries, `@Value`/`@ConfigurationProperties` keys found in `application*.properties/yml`, Spring Security path rules matched to endpoints, `@Scheduled` and listener methods, and tests linked by what they call, the URLs they request, `@WebMvcTest` and `@InjectMocks`. Every edge records how it was established and its confidence. A call through an interface with several implementations is reported as ambiguous instead of followed, and a call whose receiver type can't be determined (a lambda parameter, say) is listed as unresolved instead of guessed. `CODIVE_JAVA_AST=0` turns it off.
 - **`get_relationships` MCP tool**: implementations, subclasses, supertypes, dependencies, dependents, endpoints, components, entities, configuration keys and tests, each answer with its evidence.
