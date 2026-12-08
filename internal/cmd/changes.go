@@ -12,7 +12,9 @@ import (
 )
 
 // RunChanges inspects uncommitted git changes and prints an AST-aware token-efficient summary.
-func RunChanges(targetDir string, asJSON bool) error {
+// A non-empty base (a branch or commit) compares against where HEAD diverged
+// from it, which is what a pull request into base would contain.
+func RunChanges(targetDir string, asJSON bool, base string) error {
 	absDir, err := filepath.Abs(targetDir)
 	if err != nil {
 		return fmt.Errorf("invalid directory path: %w", err)
@@ -25,7 +27,7 @@ func RunChanges(targetDir string, asJSON bool) error {
 	}
 
 	ctx := context.Background()
-	res, err := git.GetGitChanges(ctx, absDir, dbConn)
+	res, err := git.GetGitChangesWithOptions(ctx, absDir, dbConn, git.GitChangesOptions{Base: base})
 	if err != nil {
 		return fmt.Errorf("failed to retrieve git changes: %w", err)
 	}
@@ -35,7 +37,11 @@ func RunChanges(targetDir string, asJSON bool) error {
 	}
 
 	if res.TotalChanged == 0 {
-		ui.Success("Clean working tree: No uncommitted changes detected.")
+		if base != "" {
+			ui.Success(fmt.Sprintf("No changes compared with %s.", base))
+		} else {
+			ui.Success("Clean working tree: No uncommitted changes detected.")
+		}
 		return nil
 	}
 

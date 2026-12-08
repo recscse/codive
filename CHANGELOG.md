@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Java and Spring Boot are understood from the syntax tree, not line patterns.** Java files are parsed with tree-sitter and names are resolved through imports and packages, so the graph now has Java inheritance, overrides, and method calls typed from fields, parameters, locals, `var` initialisers and return types. It also has Spring components and constructor, field, Lombok and `@Bean` injection, `@RestController` endpoints with their handlers, JPA entities, tables and relations, Spring Data repositories with derived, JPQL and native queries, `@Value`/`@ConfigurationProperties` keys found in `application*.properties/yml`, Spring Security path rules matched to endpoints, `@Scheduled` and listener methods, and tests linked by what they call, the URLs they request, `@WebMvcTest` and `@InjectMocks`. Every edge records how it was established and its confidence. A call through an interface with several implementations is reported as ambiguous instead of followed, and a call whose receiver type can't be determined (a lambda parameter, say) is listed as unresolved instead of guessed. `CODIVE_JAVA_AST=0` turns it off.
+- **`get_relationships` MCP tool**: implementations, subclasses, supertypes, dependencies, dependents, endpoints, components, entities, configuration keys and tests, each answer with its evidence.
+- **`get_execution_flow` takes what you would type**: `GET /api/orders/{id}`, a concrete `GET /api/orders/42`, or `OrderController.getOrder`, besides node IDs, and `format: "text"` gives a readable trace with the evidence for each hop, the related tests and the calls on the path that could not be followed. Flows now include an `unresolved` list.
+- **`blast_radius` covers Java** and reports, for any language, the endpoints and scheduled jobs that reach the changed code, callers that call it through an interface it implements, tests linked to those callers (each with the reason), and unresolved call sites that share the method's name. For Java, `Class.method` selects one class.
+- `find_callees` answers Java methods from the resolved call graph, and `find_tests_for` lists the tests the graph links to a Java symbol before name matches.
+
+### Fixed
+- Java interface methods written without modifiers (`Optional<User> findByEmail(String e);`) were not indexed as symbols, so `find_symbol` missed every Spring Data query method. They are now (symbol extractor version 5; existing indexes re-extract on the next start).
+
 ## [v1.4.2] - 2026-12-02
 
 ### Added
@@ -43,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One repository, one index.** The index used for a client is now the nearest existing one above the directory it started in, otherwise the root of the git repository, not whatever folder the client happened to start in. Starting from a subfolder no longer builds a second index.
 - **The first reply on a new repository no longer waits for indexing.** `initialize` and `tools/list` are answered at once. A tool call that arrives while the first index is being built waits up to 40 seconds and then says the index is still being built, instead of hanging until the client gives up. The automatic first index also used to build the code graph, which took about 30 seconds even for a one-file Go repository; the graph is now built in the background and the graph tools use it once it is ready. Indexing a very large repository for the first time can still take several minutes.
 - `codive serve` no longer creates a `.codive` folder in whatever directory the client started it in.
+
+### Changed
+- **A `find_symbol` that finds nothing now says what it searched and why a miss can be wrong.** It used to answer "No symbols found", which reads as "the name doesn't exist". It now reports how many files were searched, which languages have symbol extractors and which are searchable as text only, says that a miss isn't proof (declarations are found by pattern, Go excepted), and lists up to five lines where the name appears as text, marking those in languages with no extractor. `read_symbol` carries the same caution.
+- **README corrected and extended.** The language table now lists only what each extractor produces (for example, no imports, C# properties or Rust macros), and says which languages use a real parser (Go) and which use line patterns. The tool list now shows all 18 tools, the skeleton format is the real one, and the unmeasured "saves 3,000–8,000 tokens per turn" claim is gone. New sections: how the shared daemon works, what is indexed and what is never indexed, large repositories, known limits, and the measured benchmark table with its caveats. The uninstall instructions no longer suggest `find / … rm -rf`.
 
 ## [v1.3.4] - 2026-11-17
 

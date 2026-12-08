@@ -133,6 +133,17 @@ func BuildGraph(ctx context.Context, database *sql.DB, rootDir string) (*GraphSn
 		return nil, fmt.Errorf("failed to retrieve symbols: %w", err)
 	}
 
+	// Java is parsed before symbols are added: a file the parser read is
+	// described by its syntax tree, not by the line-based symbol extractor.
+	var javaUnits []*javaUnit
+	javaParsed := make(map[string]bool)
+	if javaASTEnabled() {
+		javaUnits = parseJavaFiles(rootDir, allFiles)
+		for _, u := range javaUnits {
+			javaParsed[u.path] = true
+		}
+	}
+
 	var nodes []Node
 	var edges []Edge
 	nodeMap := make(map[string]bool)
@@ -187,6 +198,9 @@ func BuildGraph(ctx context.Context, database *sql.DB, rootDir string) (*GraphSn
 	// 2. Symbols
 	for _, sym := range allSymbols {
 		cleanPath := filepath.ToSlash(sym.FilePath)
+		if javaParsed[cleanPath] {
+			continue
+		}
 		symID := symbolID(cleanPath, sym.Name, sym.LineNumber)
 
 		kind := KindFunction
@@ -239,6 +253,18 @@ func BuildGraph(ctx context.Context, database *sql.DB, rootDir string) (*GraphSn
 	nodes = append(nodes, goNodes...)
 	edges = append(edges, goEdges...)
 
+	// 3b. Python, JavaScript and TypeScript: tree-sitter call edges (opt-in)
+	if treeSitterEnabled() {
+		edges = append(edges, analyzeTreeSitter(rootDir, allFiles, allSymbols, funcsByFile)...)
+	}
+
+	// 3c. Java: types, calls, Spring components, endpoints, JPA, configuration and tests
+	if len(javaUnits) > 0 {
+		javaNodes, javaEdges := analyzeJava(rootDir, javaUnits, allFiles, nodeMap, funcsByFile)
+		nodes = append(nodes, javaNodes...)
+		edges = append(edges, javaEdges...)
+	}
+
 	// 4. Line patterns: non-Go routes, plus brokers, schedulers and tables in any language
 	for filePath, rec := range allFiles {
 		cleanPath := filepath.ToSlash(filePath)
@@ -258,7 +284,8 @@ func BuildGraph(ctx context.Context, database *sql.DB, rootDir string) (*GraphSn
 				continue
 			}
 
-			if rec.Language != "Go" {
+			// Routes of parsed Java files come from their annotations (step 3c).
+			if rec.Language != "Go" && !javaParsed[cleanPath] {
 				var httpMethod, routePath string
 				if m := springMappingRe.FindStringSubmatch(trimmed); len(m) == 3 {
 					httpMethod = strings.ToUpper(m[1])
@@ -296,7 +323,7 @@ func BuildGraph(ctx context.Context, database *sql.DB, rootDir string) (*GraphSn
 					for lookAhead := 1; lookAhead <= 6 && (lineIdx+lookAhead) < len(lines); lookAhead++ {
 						aheadLine := lines[lineIdx+lookAhead]
 						for _, name := range symNamesByFile[cleanPath] {
-								ids := symByName[name]
+							ids := symByName[name]
 							if strings.Contains(aheadLine, name) {
 								for _, id := range ids {
 									if strings.HasPrefix(id, "sym:"+cleanPath+":") {
@@ -491,6 +518,10 @@ func filesFingerprint(allFiles map[string]db.FileRecord) string {
 	}
 	sort.Strings(paths)
 	h := sha256.New()
+	// Turning the tree-sitter pass on or off changes the graph, so it must
+	// make the stored graph stale even when no file changed.
+	fmt.Fprintf(h, "treesitter=%v\n", treeSitterEnabled())
+	fmt.Fprintf(h, "java=%v/%s\n", javaASTEnabled(), javaAnalysisVersion)
 	for _, p := range paths {
 		fmt.Fprintf(h, "%s\x00%+v\n", p, allFiles[p])
 	}

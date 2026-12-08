@@ -34,6 +34,11 @@ type FileDiffSummary struct {
 // GitChangesOptions configures diff inspection options.
 type GitChangesOptions struct {
 	IncludeHunks bool `json:"include_hunks"`
+	// Base, when set, compares the working tree against the merge-base of Base
+	// and HEAD (what a pull request into Base would contain) instead of
+	// against HEAD alone. Commits, staged, unstaged and untracked changes are
+	// all included.
+	Base string `json:"base,omitempty"`
 }
 
 // GitChangesResult represents the overall repository git changes with AST context.
@@ -70,7 +75,13 @@ const (
 var diffHunkRegex = regexp.MustCompile(`^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@`)
 
 // lineRange is an inclusive range of changed lines in the new file version.
-type lineRange struct{ start, end int }
+type lineRange struct {
+	start, end int
+	// deleted marks a pure deletion. It has no lines in the new file, so it is
+	// pinned to the line just before the removed text: it still marks the
+	// enclosing symbol as affected but adds nothing to the changed-line count.
+	deleted bool
+}
 
 // gitCommand builds a git invocation that is killed when ctx ends and whose
 // output pipes are released shortly after, so a stuck git can't hang a call.
@@ -113,12 +124,25 @@ func GetGitChangesWithOptions(ctx context.Context, rootDir string, database *sql
 		}, nil
 	}
 	entries := parseStatusZ(statusOut)
+	mergeBase := ""
+	if opts.Base != "" {
+		mb, err := resolveMergeBase(ctx, rootDir, opts.Base)
+		if err != nil {
+			return nil, err
+		}
+		mergeBase = mb
+		committed, err := nameStatusSince(ctx, rootDir, mergeBase)
+		if err != nil {
+			return nil, err
+		}
+		entries = mergeEntries(committed, entries)
+	}
 	result := &GitChangesResult{Branch: branch, TotalChanged: len(entries)}
 	if len(entries) == 0 {
 		return result, nil
 	}
 
-	hunks, hunkTexts, err := diffHunksWithTexts(ctx, rootDir, opts.IncludeHunks)
+	hunks, hunkTexts, err := diffHunksWithTexts(ctx, rootDir, opts.IncludeHunks, mergeBase)
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("git diff timed out: %w", ctx.Err())
 	}
@@ -194,16 +218,84 @@ const maxHunkLinesPerFile = 40
 // single `git diff -U0 HEAD`. In a repository with no commits yet (no HEAD)
 // it falls back to staged plus unstaged changes.
 func diffHunks(ctx context.Context, rootDir string) (map[string][]lineRange, error) {
-	ranges, _, err := diffHunksWithTexts(ctx, rootDir, false)
+	ranges, _, err := diffHunksWithTexts(ctx, rootDir, false, "")
 	return ranges, err
 }
 
-func diffHunksWithTexts(ctx context.Context, rootDir string, collectHunks bool) (map[string][]lineRange, map[string][]string, error) {
+// resolveMergeBase returns the commit where HEAD diverged from base, so a
+// branch is compared with where it started and not with base's newer commits.
+func resolveMergeBase(ctx context.Context, rootDir, base string) (string, error) {
+	if strings.HasPrefix(base, "-") {
+		return "", fmt.Errorf("invalid base ref %q", base)
+	}
+	out, err := gitCommand(ctx, rootDir, "merge-base", base, "HEAD").Output()
+	if err != nil {
+		return "", fmt.Errorf("cannot compare with %q: no common history with HEAD (is the ref spelled right and fetched?)", base)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// nameStatusSince lists tracked files that differ between commit and the
+// working tree, in the same shape as parseStatusZ. Renames report the new path.
+func nameStatusSince(ctx context.Context, rootDir, commit string) ([]statusEntry, error) {
+	out, err := gitCommand(ctx, rootDir, "-c", "core.quotePath=false", "diff", "--name-status", "-z", "--find-renames", commit, "--").Output()
+	if err != nil {
+		return nil, fmt.Errorf("git diff failed: %w", err)
+	}
+	fields := strings.Split(string(out), "\x00")
+	var entries []statusEntry
+	for i := 0; i < len(fields); i++ {
+		code := fields[i]
+		if code == "" {
+			continue
+		}
+		paths := 1
+		if code[0] == 'R' || code[0] == 'C' {
+			paths = 2 // old path, then new path
+		}
+		if i+paths >= len(fields) {
+			break
+		}
+		path := fields[i+paths]
+		i += paths
+		entries = append(entries, statusEntry{code: string(code[0]) + " ", path: filepath.ToSlash(path)})
+	}
+	return entries, nil
+}
+
+// mergeEntries combines committed-since-base entries with the working tree's
+// status. A file in both keeps its working-tree entry, except that a file added
+// on the branch stays "added" even if it was edited afterwards.
+func mergeEntries(committed, working []statusEntry) []statusEntry {
+	seen := make(map[string]int, len(committed)+len(working))
+	var out []statusEntry
+	for _, e := range committed {
+		seen[e.path] = len(out)
+		out = append(out, e)
+	}
+	for _, e := range working {
+		if i, ok := seen[e.path]; ok {
+			if !strings.Contains(out[i].code, "A") {
+				out[i] = e
+			}
+			continue
+		}
+		seen[e.path] = len(out)
+		out = append(out, e)
+	}
+	return out
+}
+
+func diffHunksWithTexts(ctx context.Context, rootDir string, collectHunks bool, ref string) (map[string][]lineRange, map[string][]string, error) {
 	base := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--unified=0"}
 	hunks := make(map[string][]lineRange)
 	var hunkTexts map[string][]string
 	if collectHunks {
 		hunkTexts = make(map[string][]string)
+	}
+	if ref != "" {
+		err := streamDiff(ctx, rootDir, append(base, ref, "--"), hunks, hunkTexts)
+		return hunks, hunkTexts, err
 	}
 	err := streamDiff(ctx, rootDir, append(base, "HEAD", "--"), hunks, hunkTexts)
 	if err == nil || ctx.Err() != nil {
@@ -257,8 +349,12 @@ func streamDiff(ctx context.Context, rootDir string, args []string, hunks map[st
 				if len(m[2]) > 0 {
 					count, _ = strconv.Atoi(string(m[2]))
 				}
-				if count > 0 { // count 0 is a pure deletion: no new lines
-					hunks[current] = append(hunks[current], lineRange{start, start + count - 1})
+				if count > 0 {
+					hunks[current] = append(hunks[current], lineRange{start: start, end: start + count - 1})
+				} else {
+					// Pure deletion: git reports the line after which the text was removed.
+					at := max(start, 1)
+					hunks[current] = append(hunks[current], lineRange{start: at, end: at, deleted: true})
 				}
 			}
 			if hunkTexts != nil {
@@ -298,9 +394,11 @@ func parseDiffPath(v string) string {
 func rangesAffectedSymbols(ctx context.Context, database *sql.DB, relPath string, ranges []lineRange) ([]string, int) {
 	changed := 0
 	for _, r := range ranges {
-		changed += r.end - r.start + 1
+		if !r.deleted {
+			changed += r.end - r.start + 1
+		}
 	}
-	if changed == 0 || database == nil {
+	if len(ranges) == 0 || database == nil {
 		return nil, changed
 	}
 	syms, err := db.FindSymbolsInFile(ctx, database, relPath)

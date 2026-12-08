@@ -22,6 +22,7 @@ const (
 	KindBroker    NodeKind = "broker"    // Kafka, RabbitMQ, Redis PubSub
 	KindScheduler NodeKind = "scheduler" // Cron, Tickers, Workers
 	KindExternal  NodeKind = "external"  // 3rd-party APIs, Stripe, AWS
+	KindConfig    NodeKind = "config"    // a configuration key, e.g. a Spring property
 )
 
 // EdgeKind identifies the semantic relationship connecting two nodes.
@@ -111,6 +112,9 @@ type ExecutionFlow struct {
 	MaxDepth     int        `json:"max_depth"`
 	BranchPoints int        `json:"branch_points"`
 	RelatedTests []Node     `json:"related_tests,omitempty"`
+	// Unresolved lists calls made along the flow that the graph could not tie
+	// to a declaration, or could tie to several: the flow may continue there.
+	Unresolved []string `json:"unresolved,omitempty"`
 }
 
 // ImpactReport represents the blast-radius risk graph for a symbol change.
@@ -121,4 +125,14 @@ type ImpactReport struct {
 	Transitive    []Node   `json:"transitive_callers"`
 	ImpactedFiles []string `json:"impacted_files"`
 	TestsToRun    []Node   `json:"tests_to_run"`
+	// CallerResolutions counts the direct caller edges by how each was
+	// established ("type-checked", "same-file", "import-resolved",
+	// "name-match", "inferred"), so a reader can tell proof from a guess.
+	CallerResolutions map[string]int `json:"caller_resolutions,omitempty"`
+	// EntryPoints are the endpoints and scheduled jobs from which the target
+	// is reachable through known callers.
+	EntryPoints []Node `json:"affected_entry_points,omitempty"`
+	// PossibleCallers are call sites with the target's name whose receiver
+	// could not be resolved: they may or may not call it.
+	PossibleCallers []string `json:"possible_unresolved_callers,omitempty"`
 }

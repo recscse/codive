@@ -276,3 +276,83 @@ func TestGetGitChanges_CapsAreReported(t *testing.T) {
 		t.Errorf("formatted output does not disclose the caps:\n%s", out[len(out)-400:])
 	}
 }
+
+// TestGetGitChanges_DeletedFunctionMarksEnclosingSymbol regresses pure
+// deletions being dropped: removing lines leaves nothing in the new file, so
+// the symbol that lost code was reported as unchanged.
+func TestGetGitChanges_DeletedFunctionMarksEnclosingSymbol(t *testing.T) {
+	dir := setupRepo(t)
+	full := "package sample\n\nfunc Existing() int {\n\ta := 1\n\tb := 2\n\treturn a + b\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "tracked.go"), []byte(full), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "commit", "-qam", "grow")
+	// Remove two lines inside Existing without adding any.
+	trimmed := "package sample\n\nfunc Existing() int {\n\ta := 1\n\treturn a\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "tracked.go"), []byte(trimmed), 0644); err != nil {
+		t.Fatal(err)
+	}
+	database, err := db.Open(filepath.Join(dir, ".codive", "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	ctx := context.Background()
+	if err := db.SaveSymbols(ctx, database, []db.SymbolRecord{{FilePath: "tracked.go", Name: "Existing", Kind: "function", LineNumber: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := GetGitChanges(ctx, dir, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 1 || len(res.Files[0].AffectedSymbols) != 1 || !strings.Contains(res.Files[0].AffectedSymbols[0], "Existing") {
+		t.Fatalf("a deletion inside Existing should mark it affected, got %+v", res.Files)
+	}
+}
+
+// TestGetGitChanges_BaseComparesAgainstMergeBase checks the pull-request view:
+// committed branch work shows up, and work on the base branch afterwards does not.
+func TestGetGitChanges_BaseComparesAgainstMergeBase(t *testing.T) {
+	dir := setupRepo(t)
+	runGit(t, dir, "branch", "-M", "main")
+	runGit(t, dir, "checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(dir, "feature.go"), []byte("package sample\n\nfunc OnBranch() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", "feature.go")
+	runGit(t, dir, "commit", "-qm", "feature work")
+	// Base moves on after the branch point; it must not appear in the result.
+	runGit(t, dir, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(dir, "later.go"), []byte("package sample\n\nfunc OnMain() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", "later.go")
+	runGit(t, dir, "commit", "-qm", "main moves on")
+	runGit(t, dir, "checkout", "-q", "feature")
+
+	ctx := context.Background()
+	plain, err := GetGitChanges(ctx, dir, nil)
+	if err != nil || plain.TotalChanged != 0 {
+		t.Fatalf("without a base the clean tree has no changes, got %+v err=%v", plain, err)
+	}
+	res, err := GetGitChangesWithOptions(ctx, dir, nil, GitChangesOptions{Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 1 || res.Files[0].Path != "feature.go" || res.Files[0].Status != "added" {
+		t.Fatalf("want only feature.go added, got %+v", res.Files)
+	}
+	if res.Files[0].ChangedLineCount == 0 {
+		t.Errorf("an added file should count its lines, got %+v", res.Files[0])
+	}
+}
+
+func TestGetGitChanges_BadBaseIsAnError(t *testing.T) {
+	dir := setupRepo(t)
+	ctx := context.Background()
+	for _, base := range []string{"no-such-branch", "--output=x"} {
+		if _, err := GetGitChangesWithOptions(ctx, dir, nil, GitChangesOptions{Base: base}); err == nil {
+			t.Errorf("base %q should be rejected", base)
+		}
+	}
+}
