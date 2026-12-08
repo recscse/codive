@@ -278,7 +278,7 @@ func TestInstallHooksKeepsExistingHooks(t *testing.T) {
 		t.Fatalf("install failed: %v", err)
 	}
 	pc, _ := os.ReadFile(filepath.Join(hooks, "post-commit"))
-	if !strings.HasPrefix(string(pc), userHook) || !strings.Contains(string(pc), hookBody) {
+	if !strings.HasPrefix(string(pc), userHook) || !strings.Contains(string(pc), syncHookBody) {
 		t.Errorf("existing hook not preserved:\n%s", pc)
 	}
 	if _, err := os.Stat(filepath.Join(hooks, "post-checkout")); err != nil {
@@ -297,6 +297,25 @@ func TestInstallHooksKeepsExistingHooks(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(hooks, "post-checkout")); !os.IsNotExist(err) {
 		t.Error("undo should delete hooks codive created")
+	}
+}
+
+func TestSetupInstallsCommitMessageHook(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := t.TempDir()
+	init := exec.Command("git", "init", "-q")
+	init.Dir = repo
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := RunSetup(repo, false, false); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	hook := filepath.Join(repo, ".git", "hooks", "commit-msg")
+	if _, err := os.Stat(hook); err != nil {
+		t.Fatalf("setup did not install commit-msg hook: %v", err)
 	}
 }
 
