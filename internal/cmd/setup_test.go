@@ -300,6 +300,47 @@ func TestInstallHooksKeepsExistingHooks(t *testing.T) {
 	}
 }
 
+func TestCommitMsgHookEnforcesConventionalCommits(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := t.TempDir()
+	init := exec.Command("git", "init", "-q")
+	init.Dir = repo
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := RunInstallHooks(repo, false, false); err != nil {
+		t.Fatalf("install hooks: %v", err)
+	}
+
+	hook := filepath.Join(repo, ".git", "hooks", "commit-msg")
+	for _, tc := range []struct {
+		subject string
+		wantOK  bool
+	}{
+		{"feat(search): add symbol ranking", true},
+		{"fix: handle empty query", true},
+		{"feat(api)!: change response contract", true},
+		{"docs: clarify installation", true},
+		{"update the search behavior", false},
+		{"feat add a feature", false},
+	} {
+		t.Run(tc.subject, func(t *testing.T) {
+			message := filepath.Join(t.TempDir(), "COMMIT_EDITMSG")
+			if err := os.WriteFile(message, []byte(tc.subject+"\\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(hook, message)
+			cmd.Dir = repo
+			err := cmd.Run()
+			if (err == nil) != tc.wantOK {
+				t.Errorf("hook error = %v, want success %v", err, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestIsRegistered(t *testing.T) {
 	env := testEnv(t)
 	mkdir(t, env.Home, ".cursor")
