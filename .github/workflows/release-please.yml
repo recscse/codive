@@ -1,0 +1,188 @@
+name: Release Please
+
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Calculate version and prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Run Release Please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  test:
+    name: Pre-release tests (${{ matrix.os }})
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          check-latest: true
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: [ release-please, test ]
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    env:
+      TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+    strategy:
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+            ext: .exe
+            archive: zip
+          - goos: darwin
+            goarch: arm64
+            ext: ""
+            archive: tar.gz
+          - goos: darwin
+            goarch: amd64
+            ext: ""
+            archive: tar.gz
+          - goos: linux
+            goarch: amd64
+            ext: ""
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
+            ext: ""
+            archive: tar.gz
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          check-latest: true
+      - name: Build Binary
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          OUTPUT_NAME="codive${{ matrix.ext }}"
+          mkdir -p dist
+          go build -ldflags="-s -w -X main.Version=${TAG_NAME} -X main.GitCommit=${{ github.sha }} -X main.BuildDate=$(date -u +%Y-%m-%d)" -o dist/${OUTPUT_NAME} .
+      - name: Smoke Test Binary
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          ./dist/codive version
+          ./dist/codive --help
+      - name: Package Binary (Windows Zip)
+        if: matrix.archive == 'zip'
+        run: |
+          cd dist
+          ARCHIVE_NAME="codive_${TAG_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}.zip"
+          zip -j "${ARCHIVE_NAME}" codive.exe
+          sha256sum "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256"
+      - name: Package Binary (Unix Tar.gz)
+        if: matrix.archive == 'tar.gz'
+        run: |
+          cd dist
+          ARCHIVE_NAME="codive_${TAG_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz"
+          tar -czvf "${ARCHIVE_NAME}" codive
+          sha256sum "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256"
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Attach release binaries and checksums
+    needs: [ release-please, build ]
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    env:
+      TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate consolidated checksums
+        run: |
+          cd dist
+          sha256sum *.zip *.tar.gz > checksums.txt
+          cat checksums.txt
+      - name: Attach assets to Release Please release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${TAG_NAME}" dist/* --clobber
+
+  verify:
+    name: Verify published release (${{ matrix.os }})
+    needs: [ release-please, publish ]
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: linux_amd64.tar.gz
+          - os: macos-latest
+            asset: darwin_arm64.tar.gz
+          - os: windows-latest
+            asset: windows_amd64.zip
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download, checksum, extract, and run
+        run: |
+          NAME="codive_${TAG_NAME}_${{ matrix.asset }}"
+          URL="https://github.com/${{ github.repository }}/releases/download/${TAG_NAME}/${NAME}"
+          mkdir verify && cd verify
+          curl -fsSL --retry 5 --retry-delay 5 -o "${NAME}" "${URL}"
+          curl -fsSL --retry 5 --retry-delay 5 -o "${NAME}.sha256" "${URL}.sha256"
+          EXPECTED=$(cut -d' ' -f1 "${NAME}.sha256")
+          ACTUAL=$(openssl dgst -sha256 "${NAME}" | awk '{print $NF}')
+          [ "${EXPECTED}" = "${ACTUAL}" ] || { echo "checksum mismatch"; exit 1; }
+          case "${NAME}" in
+            *.zip) unzip -o "${NAME}"; BIN=./codive.exe ;;
+            *)     tar -xzf "${NAME}"; BIN=./codive ;;
+          esac
+          OUT=$("${BIN}" version --no-color)
+          echo "${OUT}"
+          echo "${OUT}" | grep -q "${TAG_NAME#v}" || { echo "binary does not report ${TAG_NAME}"; exit 1; }
