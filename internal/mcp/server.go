@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/recscse/codive/internal/change"
 	"github.com/recscse/codive/internal/db"
 	"github.com/recscse/codive/internal/git"
 	"github.com/recscse/codive/internal/graph"
@@ -706,6 +707,32 @@ func (s *Server) handleRequest(ctx context.Context, req JSONRPCRequest) *JSONRPC
 						},
 					},
 					"required": []string{"symbol"},
+				},
+			},
+			{
+				Name:        "analyze_change",
+				Description: "CHANGE INTELLIGENCE. Analyzes the current Git change or a branch comparison and reports changed declarations, known impacted callers/files/entry points, candidate tests, graph evidence, and coverage gaps. Candidate tests are not executed; unresolved relationships are not treated as confirmed dependencies.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"base": map[string]any{
+							"type": "string",
+							"description": "Optional base branch/ref. Uses merge-base semantics and includes committed branch changes plus staged, unstaged, and untracked work.",
+						},
+						"include_hunks": map[string]any{
+							"type": "boolean",
+							"description": "Include bounded Git diff hunks for review context (default: false).",
+						},
+						"format": map[string]any{
+							"type": "string",
+							"enum": []string{"json", "text"},
+							"description": "Output format: json (default, machine-readable) or text.",
+						},
+						"workspace_path": map[string]any{
+							"type": "string",
+							"description": "Optional path to target repository root.",
+						},
+					},
 				},
 			},
 			{
@@ -1934,6 +1961,28 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		return &ToolCallResult{
 			Content: []ContentItem{{Type: "text", Text: strings.TrimSpace(sb.String())}},
 		}, nil
+
+	case "analyze_change":
+		base, _ := args["base"].(string)
+		includeHunks, _ := args["include_hunks"].(bool)
+		result, err := change.Analyze(ctx, targetDB, targetDir, change.Options{
+			Base: base,
+			IncludeHunks: includeHunks,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if format, _ := args["format"].(string); format == "text" {
+			return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: change.FormatText(result)}}}, nil
+		}
+		out, err := json.Marshal(result)
+		if err != nil {
+			return nil, fmt.Errorf("encode change analysis: %w", err)
+		}
+		if len(out) > maxOutputChars {
+			return nil, fmt.Errorf("change analysis JSON is %d characters, above the %d-character MCP output limit; use text format or analyze a smaller change", len(out), maxOutputChars)
+		}
+		return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: string(out)}}}, nil
 
 	case "get_git_changes":
 		includeHunks, _ := args["include_hunks"].(bool)

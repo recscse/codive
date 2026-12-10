@@ -1,6 +1,6 @@
 # codive — Local Code Knowledge Graph for AI Coding Agents
 
-> **A local-first codebase context engine for AI coding agents. Codive indexes source and symbols into SQLite and exposes focused MCP tools. Go and Java have call-graph analysis; other supported languages provide symbol extraction. No hosted Codive service, vector database, or telemetry.**
+> **A local-first codebase context engine for AI coding agents. Codive indexes source and symbols into SQLite and exposes focused MCP tools. Go and Java have call-graph analysis; Python, JavaScript, and TypeScript have optional tree-sitter call edges; C# and Rust provide symbol extraction. No hosted Codive service, vector database, or telemetry.**
 
 [![CI](https://github.com/recscse/codive/actions/workflows/ci.yml/badge.svg)](https://github.com/recscse/codive/actions)
 [![Release](https://img.shields.io/github/v/release/recscse/codive?style=flat-square)](https://github.com/recscse/codive/releases)
@@ -17,7 +17,7 @@ When AI coding assistants (Claude Code, Cursor, Google Antigravity, VS Code, Win
 2. **Slow, Blind Grep**: Raw regex searches take seconds on large repos and lack cross-file caller awareness, causing agents to break downstream API contracts.
 3. **Fuzzy Vector Drift**: Vector embeddings guess approximate semantic similarity rather than deterministic syntactic truth, hallucinating caller connections.
 
-`codive` indexes supported declarations and source text into a local SQLite database (WAL mode), then exposes **18 MCP tools** for symbol lookup, code search, context packing, and repository navigation. Go uses a type-checked graph and Java adds resolved call relationships; other supported languages provide symbol extraction, not equivalent call-edge coverage.
+`codive` indexes supported declarations and source text into a local SQLite database (WAL mode), then exposes **20 MCP tools** for symbol lookup, code search, context packing, and repository navigation. Go uses a type-checked graph and Java adds resolved call relationships; other languages have documented coverage limits.
 
 ---
 
@@ -26,10 +26,10 @@ When AI coding assistants (Claude Code, Cursor, Google Antigravity, VS Code, Win
 Running `codive init` or `codive serve` produces three deterministic local assets:
 
 1. **`.codive/index.db` (Local SQLite WAL Engine)**:
-   A local SQLite database storing indexed file text, extracted symbols, search indexes, and Go call-graph data. Codive does not upload the index to a Codive-hosted service.
+   A local SQLite database storing indexed file text, extracted symbols, search indexes, and language-specific code-graph data. Codive does not upload the index to a Codive-hosted service.
 2. **`codive web` (Local Code Explorer)**:
    An embedded HTTP server at `http://127.0.0.1:7890` with symbol search, a package map, callers and callees, execution flow, blast radius, and a live source view. It works offline; use `--port` to change the port.
-3. **18 MCP Tools**:
+3. **20 MCP Tools**:
    Auto-registers seamlessly into Claude Code, Cursor, Antigravity, and VS Code with one command (`codive setup`).
 
 ---
@@ -55,7 +55,8 @@ Running `codive init` or `codive serve` produces three deterministic local asset
 - **🌊 Streaming Full Rebuilds**: Full indexing parses files through a bounded worker pool and writes each completed file into one SQLite transaction. Existing readers keep seeing the last committed index until the replacement is ready; cancellation or a write failure rolls it back.
 - **🗺️ Proportional Architecture Maps (`get_repo_map`)**: Employs two-pass proportional tree budgeting so all modules (including late-alphabet folders like `services/`, `utils/`, `web/`) are guaranteed representation without truncation.
 - **🧠 Session Working-Set Deduplication**: In multi-turn chat sessions with AI agents, re-queries for already-delivered files or symbols return compact reference anchors instead of repeating the content.
-- **💣 Go and Java Blast Radius Analysis (`blast_radius`)**: Uses the language-aware call graphs to trace callers and impacted tests; other languages do not yet have equivalent call-edge coverage.
+- **Change Intelligence (`analyze_change`)**: Combines the Git diff, changed declarations, graph impact, candidate tests, and unresolved-analysis coverage in one evidence-backed report.
+- **💣 Go and Java Blast Radius Analysis (`blast_radius`)**: Uses the language-aware call graphs to trace callers and impacted tests; resolution evidence and language coverage are reported explicitly.
 - **🔒 Local Index & No Telemetry**: `.codive/index.db` stays on your machine and Codive sends no telemetry. When an MCP tool returns source code, your coding client may send that context to its configured model provider; apply that provider's data controls.
 - **🔁 One Shared Process for All Clients**: Every AI client talks to a single background daemon, so each index has exactly one writer. See *One Shared Process* below.
 - **🔄 Auto-Configuring Multi-Client Setup (`codive setup`)**: Detects and registers the MCP server in Claude Code, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, Antigravity, Cline / Roo Code and Codex CLI.
@@ -116,7 +117,7 @@ Java files are parsed with tree-sitter (pure Go, no JDK needed). Type names are 
 
 Every Java edge carries its evidence in its metadata: `resolution` (for example `type-resolved`, `same-class`, `interface-dispatch`, `framework-inherited`, `derived-query`, `url-match`, `naming`), a confidence, and the source line. Calls that could not be tied to a declaration are stored on the calling method and shown by `get_execution_flow`, `find_callees` and `blast_radius`.
 
-**Call-graph coverage:** Go currently has type-checked caller/callee and execution-flow analysis. TypeScript/JavaScript, Python, Java, C#, and Rust currently provide symbol extraction and search; do not interpret empty caller results in those languages as proof that no callers exist.
+**Call-graph coverage:** Go has type-checked caller/callee and execution-flow analysis. Java has syntax-tree-based call relationships with explicit resolution and confidence metadata. Python, JavaScript, and TypeScript can have tree-sitter-based call edges when that pass is enabled; those edges are less certain than Go's type-checked edges. C# and Rust currently provide symbol extraction and search only. An empty result is not proof that no callers exist.
 
 ---
 
@@ -214,7 +215,7 @@ The first time a client opens a repository, codive builds its index in the backg
 
 ---
 
-## 🛠️ The 18 MCP Tools
+## 🛠️ The 20 MCP Tools
 
 When running as an MCP server (`codive serve`), your AI coding agent has access to:
 
@@ -222,14 +223,16 @@ When running as an MCP server (`codive serve`), your AI coding agent has access 
 | :--- | :--- | :--- |
 | **`pack_feature_context`** | `topic` *(string)*, `workspace_path` *(opt)* | One-shot feature discovery: bundles symbol matches, skeletons, test suites, and stored decisions matching a topic. |
 | **`get_file_skeleton`** | `path` *(string)*, `workspace_path` *(opt)* | Returns a structural outline with `// L45–L92` line ranges and `{ ... }` in place of function bodies. |
-| **`blast_radius`** | `symbol` *(string)*, `workspace_path` *(opt)* | Uses the Go call graph to trace upstream callers, affected files, and tests. Other languages do not yet have equivalent call-edge coverage. |
+| **`blast_radius`** | `symbol` *(string)*, `workspace_path` *(opt)* | Traces known callers, affected files, entry points, and linked tests using the available language graph; output identifies resolution evidence and coverage limits. |
 | **`find_symbol`** | `query` *(string)*, `workspace_path` *(opt)* | Returns exact declaration file, line number, signature, and symbol kind. |
-| **`find_callers`** | `symbol` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds callers using the Go type-checked call graph; not complete for other languages. |
-| **`find_callees`** | `symbol` *(string)*, `workspace_path` *(opt)* | Finds callees using the Go type-checked call graph; not complete for other languages. |
+| **`find_callers`** | `symbol` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds indexed call sites; graph resolution metadata is available where supported. Coverage varies by language. |
+| **`find_callees`** | `symbol` *(string)*, `workspace_path` *(opt)* | Finds internal callees using the available language graph or indexed symbol data; coverage varies by language. |
 | **`find_references`** | `symbol` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds references and usages across the entire codebase. |
 | **`find_tests_for`** | `target` *(string)*, `workspace_path` *(opt)* | Resolves the corresponding unit test suite (`*_test.go`, `test_*.py`, `*.spec.ts`). |
+| **`find_files`** | `pattern` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds indexed files by path, name, or glob pattern. |
 | **`get_repo_map`** | `workspace_path`, `max_depth`, `directory_filter`, `include_symbols`, `token_budget` *(all opt)* | Emits a token-budgeted structural architecture map with declared symbols. |
 | **`get_git_changes`** | `workspace_path` *(opt)* | Summarizes uncommitted git diffs mapped to the functions that enclose each change. |
+| **`analyze_change`** | `base` *(opt)*, `include_hunks` *(opt)*, `format` *(opt: `json` or `text`)*, `workspace_path` *(opt)* | Analyzes a working-tree or branch diff and aggregates changed declarations, graph impact, candidate tests, unresolved relationships, and coverage gaps. It does not execute tests. |
 | **`search_code`** | `query` *(string; wrap in double quotes for an exact phrase)*, `limit` *(opt)*, `max_lines_per_file` *(opt)*, `workspace_path` *(opt)* | Full-text search across all indexed files. Lists every matching line with its line number, grouped by file. |
 | **`read_symbol`** | `symbol` *(string: `Name`, `Type.Method`, or `path:Name`)*, `path` *(opt)*, `limit` *(opt)* | Returns just one definition — doc comment, signature, and full body — instead of the whole file. |
 | **`read_file_context`** | `path` *(string)*, `start_line`/`end_line` *(opt)*, `workspace_path` *(opt)* | Reads a file (up to 1,000 lines per call) plus its declared symbol outline, with automatic line-drift verification. |
