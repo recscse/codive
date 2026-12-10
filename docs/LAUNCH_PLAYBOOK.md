@@ -19,11 +19,11 @@ Do not position Codive as an autonomous coding agent or claim that it always red
 
 ### MCP tool surface
 
-The server exposes 18 tools:
+The server exposes 20 tools:
 
 - Discovery and context: `find_files`, `get_repo_map`, `get_file_skeleton`, `pack_feature_context`, `read_file_context`, `read_symbol`
-- Search and relationships: `search_code`, `find_symbol`, `find_references`, `find_callers`, `find_callees`, `find_tests_for`, `blast_radius`
-- Repository and graph context: `get_git_changes`, `get_codebase_graph`, `get_execution_flow`
+- Search and relationships: `search_code`, `find_symbol`, `find_references`, `find_callers`, `find_callees`, `find_tests_for`, `blast_radius`, `get_relationships`
+- Repository and graph context: `get_git_changes`, `analyze_change`, `get_codebase_graph`, `get_execution_flow`
 - Persistent project memory: `save_decision`, `get_decisions`
 
 ### Client setup targets

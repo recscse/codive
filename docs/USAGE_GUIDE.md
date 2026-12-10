@@ -39,6 +39,7 @@ If you prefer adding the configuration manually to your editor's MCP config:
         "find_callees",
         "find_tests_for",
         "get_git_changes",
+        "analyze_change",
         "save_decision",
         "get_decisions",
         "search_code",
@@ -52,7 +53,7 @@ If you prefer adding the configuration manually to your editor's MCP config:
 
 ---
 
-## 2. The 19 MCP Tools Reference & Usage
+## 2. The 20 MCP Tools Reference & Usage
 
 ### 1. `pack_feature_context` (One-Shot Feature Discovery with Attention U-Curve)
 - **Description**: Bundles related routes, data models, schemas, skeletons, and test suites for a feature keyword into a single compressed context summary. Features **Subword Intent Decomposition** (maps conceptual terms like `login` or `rate limit` to actual codebase symbols like `VerifyCredentials` or `ThrottleRequests`) and formats context using **Karpathy's Attention U-Curve** (interfaces and decisions at the top priming anchor, target functions and test assertions at the bottom recency anchor).
@@ -94,23 +95,29 @@ If you prefer adding the configuration manually to your editor's MCP config:
 ### 9. `get_git_changes` (AST Diff Summarizer)
 - **Description**: Summarizes uncommitted git changes by mapping modified line ranges to enclosing AST functions/classes instead of dumping raw diffs.
 
-### 10. `save_decision` (Persistent Agent Memory)
+### 10. `analyze_change` (Change Intelligence)
+- **Description**: Analyzes the current working-tree diff or a branch comparison against a base ref. It maps changed lines to declarations, traces known graph impact, aggregates candidate tests, and reports unresolved relationships and analysis coverage.
+- **When to use**: Before committing or opening a pull request, especially when a change crosses package or service boundaries.
+- **Example Agent Prompt**:
+  > *"Run `analyze_change` against main. Show confirmed callers, candidate tests, unresolved call sites, and graph coverage. Do not claim that tests were executed."*
+
+### 11. `save_decision` (Persistent Agent Memory)
 - **Description**: Stores durable architectural invariants, design decisions, and tricky bug fixes in the persistent SQLite database.
 - **Example Call**:
   ```json
   {"topic": "database", "summary": "Always use WAL mode and set busy_timeout to 5000ms"}
   ```
 
-### 11. `get_decisions` (Memory Retrieval)
+### 12. `get_decisions` (Memory Retrieval)
 - **Description**: Retrieves past architectural decisions recorded by previous AI sessions.
 
-### 12. `search_code` (Symbol-Boosted FTS5)
+### 13. `search_code` (Symbol-Boosted FTS5)
 - **Description**: Fast BM25 keyword search with snippet highlights and symbol-declaration score boosting.
 
-### 13. `read_file_context` (Verified File Content)
+### 14. `read_file_context` (Verified File Content)
 - **Description**: Reads file contents with Line-Number Drift Protection and symbol outline annotations.
 
-### 14. `find_references` (Repo-Wide Usages)
+### 15. `find_references` (Repo-Wide Usages)
 - **Description**: Finds all references, imports, and usages of a symbol across the entire repository.
 
 ---
