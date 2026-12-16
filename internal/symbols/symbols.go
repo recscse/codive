@@ -33,7 +33,11 @@ import (
 //	5: Java declarations the line patterns miss (interface methods without
 //	   modifiers, declarations split oddly across lines) are added from the
 //	   syntax tree
-const ExtractorVersion = "5"
+//	6: a call statement such as `save(dto);` is no longer indexed as a method
+//	   (indentation was taken for its return type); for Java the syntax tree
+//	   decides which classes and methods exist, so calls, lambdas and getter
+//	   chains are never listed as declarations
+const ExtractorVersion = "6"
 
 // ExtractSymbols parses source code based on its language and returns declared symbols.
 func ExtractSymbols(relPath string, language string, content []byte) ([]db.SymbolRecord, error) {
@@ -165,7 +169,10 @@ var (
 	oopInterfaceRegex  = regexp.MustCompile(`^\s*(?:public|private|protected|internal|static|abstract|\s)*\s*interface\s+([A-Za-z0-9_]+)`)
 	oopRecordRegex     = regexp.MustCompile(`^\s*(?:public|private|protected|internal|static|\s)*\s*record\s+([A-Za-z0-9_]+)`)
 	oopEnumRegex       = regexp.MustCompile(`^\s*(?:public|private|protected|internal|static|\s)*\s*enum\s+([A-Za-z0-9_]+)`)
-	oopMethodRegex     = regexp.MustCompile(`^\s*(?:public|protected|private|static|async|virtual|override|abstract|final|\s)+\s+([A-Za-z0-9_<>[\],\s]+)\s+([A-Za-z0-9_]+)\s*\((.*?)\)`)
+	// The return type must end in a name character, `>` or `]`: if it could be
+	// whitespace alone, an indented call such as `save(dto);` would read as a
+	// declaration of `save` returning its own indentation.
+	oopMethodRegex = regexp.MustCompile(`^\s*(?:public|protected|private|static|async|virtual|override|abstract|final|\s)+\s+([A-Za-z0-9_<>[\],\s]*[A-Za-z0-9_>\]])\s+([A-Za-z0-9_]+)\s*\((.*?)\)`)
 
 	rustFnRegex     = regexp.MustCompile(`^\s*(?:pub(?:\(.*?\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*(?:<.*?>)?\s*(\(.*?\))`)
 	rustStructRegex = regexp.MustCompile(`^\s*(?:pub(?:\(.*?\))?\s+)?struct\s+([A-Za-z0-9_]+)`)
@@ -182,7 +189,7 @@ var (
 	jstsArrowStartRegex  = regexp.MustCompile(`^\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z0-9_]+\s*(?::\s*[^=]+)?\s*=\s*(?:async\s*)?\(`)
 	jstsMethodStartRegex = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|static\s+|readonly\s+|abstract\s+|async\s+|get\s+|set\s+)*[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>]*>)?\s*\(`)
 	jstsArrowTailRegex   = regexp.MustCompile(`^\s*(?::\s*[^=]+)?\s*=>`)
-	oopMethodStartRegex  = regexp.MustCompile(`^\s*(?:public|protected|private|static|async|virtual|override|abstract|final|\s)+\s+[A-Za-z0-9_<>[\],\s]+\s+[A-Za-z0-9_]+\s*\(`)
+	oopMethodStartRegex  = regexp.MustCompile(`^\s*(?:public|protected|private|static|async|virtual|override|abstract|final|\s)+\s+[A-Za-z0-9_<>[\],\s]*[A-Za-z0-9_>\]]\s+[A-Za-z0-9_]+\s*\(`)
 	rustFnStartRegex     = regexp.MustCompile(`^\s*(?:pub(?:\(.*?\))?\s+)?(?:async\s+)?fn\s+[A-Za-z0-9_]+`)
 )
 
