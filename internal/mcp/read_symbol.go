@@ -200,7 +200,14 @@ func writeDefinition(sb *strings.Builder, m db.SymbolRecord, files *fileCache) i
 	if total > maxSymbolLines {
 		cut = start + maxSymbolLines - 1
 	}
-	sb.WriteString(fmt.Sprintf("### `%s` [%s] — `%s` L%d-%d (%d of %d lines in file)\n", m.Name, m.Kind, m.FilePath, start, end, total, len(f.lines)))
+	// The range is the lines shown. When a doc comment or annotations come
+	// first, the declaration line is named too: it is the line other tools
+	// (the skeleton, find_symbol) give for this symbol.
+	declared := ""
+	if m.LineNumber > start && m.LineNumber <= end {
+		declared = fmt.Sprintf(", declared at L%d", m.LineNumber)
+	}
+	sb.WriteString(fmt.Sprintf("### `%s` [%s] — `%s` L%d-%d (%d of %d lines in file%s)\n", m.Name, m.Kind, m.FilePath, start, end, total, len(f.lines), declared))
 	sb.WriteString("```" + fenceLanguage(f.lang) + "\n")
 	sb.WriteString(strings.Join(f.lines[start-1:cut], "\n"))
 	sb.WriteString("\n```\n")
@@ -341,7 +348,7 @@ func rankIntent(ctx context.Context, database *sql.DB, terms []string, dir strin
 			NameTerms: h.NameTerms,
 			DocTerms:  h.DocTerms,
 			BodyTerms: h.BodyTerms,
-			IsTest:    strings.HasPrefix(classifySymbolRole(h.FilePath, h.Kind), "Test"),
+			IsTest:    db.IsTestPath(h.FilePath),
 			IsType:    typeDeclKinds[h.Kind],
 			Uses:      db.SymbolUses(ctx, database, h.FilePath, h.Name, h.Kind),
 		})})

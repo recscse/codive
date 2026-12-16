@@ -286,7 +286,7 @@ var Migrations = []Migration{
 			PRIMARY KEY (file_path, name, kind)
 		);
 		`,
-	},	{
+	}, {
 		Version:     10,
 		Description: "Create graph_nodes and graph_edges tables for unified codebase explorer",
 		SQL: `
@@ -321,7 +321,6 @@ var Migrations = []Migration{
 		CREATE INDEX IF NOT EXISTS idx_ge_kind ON graph_edges(kind);
 		`,
 	},
-
 }
 
 // GetMeta returns an index-wide setting, or "" if it has never been set.
@@ -937,6 +936,26 @@ func GetAllSymbols(ctx context.Context, database *sql.DB) ([]SymbolRecord, error
 	return symbols, rows.Err()
 }
 
+// SymbolCountsByFile returns how many symbols each indexed file declares,
+// without loading the symbols themselves.
+func SymbolCountsByFile(ctx context.Context, database *sql.DB) (map[string]int, error) {
+	rows, err := database.QueryContext(ctx, `SELECT file_path, COUNT(*) FROM symbols GROUP BY file_path;`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count symbols: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]int)
+	for rows.Next() {
+		var p string
+		var n int
+		if err := rows.Scan(&p, &n); err != nil {
+			return nil, fmt.Errorf("failed to scan symbol count: %w", err)
+		}
+		out[p] = n
+	}
+	return out, rows.Err()
+}
+
 // FindSymbols searches for symbols matching the query string (case-insensitive substring or exact match).
 func FindSymbols(ctx context.Context, database *sql.DB, query string) ([]SymbolRecord, error) {
 	likePattern := "%" + escapeLike(query) + "%"
@@ -1393,68 +1412,235 @@ func scanReferences(ctx context.Context, database *sql.DB, symbol string, limit 
 type TestLocation struct {
 	TestFilePath string   `json:"test_file_path"`
 	TestNames    []string `json:"test_names"`
+	// Reason says why the file was matched: its name, or that it mentions
+	// the target.
+	Reason string `json:"reason,omitempty"`
+}
+
+// TestSearch describes what FindTestsForDetailed looked for, so that an
+// empty answer can say what "no tests" means.
+type TestSearch struct {
+	// Subject is the type or file name the target was reduced to.
+	Subject string
+	// Names are the test file names tried (without extension); a trailing
+	// `*` is a prefix pattern.
+	Names []string
+	// MentionSearch reports whether test files were also searched for the
+	// subject's name in their text (imports, mocks, `new X(...)`).
+	MentionSearch bool
+	// MoreMentions reports that the mention search hit its cap.
+	MoreMentions bool
+	// FilesIndexed is how many files the index holds.
+	FilesIndexed int
+}
+
+// maxTestMentions caps how many test files are listed for mentioning the
+// target; more is reported as MoreMentions.
+const maxTestMentions = 25
+
+// codeExtensions are file extensions that mark a target as a file path
+// rather than a Class.method name.
+var codeExtensions = map[string]bool{
+	".go": true, ".py": true, ".js": true, ".jsx": true, ".mjs": true, ".cjs": true,
+	".ts": true, ".tsx": true, ".java": true, ".kt": true, ".kts": true, ".cs": true,
+	".rs": true, ".rb": true, ".php": true, ".scala": true, ".swift": true,
+	".c": true, ".cc": true, ".cpp": true, ".h": true, ".hpp": true,
 }
 
 // FindTestsFor locates matching test files and their test functions for a given source file or symbol.
 func FindTestsFor(ctx context.Context, database *sql.DB, target string) ([]TestLocation, error) {
+	tests, _, err := FindTestsForDetailed(ctx, database, target)
+	return tests, err
+}
+
+// FindTestsForDetailed finds the tests for target, which may be a file path
+// (`pkg/auth.go`), a type (`OrderService`), `Type.method` or
+// `path/File.java:method`. A test file matches by name in every naming
+// convention in use (`auth_test.go`, `test_auth.py`, `auth.test.ts`,
+// `OrderServiceTest.java`, `OrderServiceTests`, `OrderServiceIT`,
+// `TestOrderService`, `OrderService*Test`), in any module; for `XImpl` the
+// tests of `X` count too. A test file whose text mentions a type name (an
+// import, `@InjectMocks X`, `new X(...)`) matches as well.
+func FindTestsForDetailed(ctx context.Context, database *sql.DB, target string) ([]TestLocation, TestSearch, error) {
 	allFiles, err := GetAllFiles(ctx, database)
 	if err != nil {
-		return nil, err
+		return nil, TestSearch{}, err
+	}
+	subject, isType := testSubject(target)
+	search := TestSearch{Subject: subject, FilesIndexed: len(allFiles)}
+	if subject == "" {
+		return nil, search, nil
 	}
 
-	normTarget := filepath.ToSlash(target)
-	baseName := filepath.Base(normTarget)
-	ext := filepath.Ext(baseName)
-	rawName := strings.TrimSuffix(baseName, ext)
-
-	// Candidate test names: foo_test.go, test_foo.py, foo.test.ts, foo.spec.ts
-	candidates := []string{
-		rawName + "_test" + ext,
-		"test_" + rawName + ext,
-		rawName + ".test" + ext,
-		rawName + ".spec" + ext,
+	stems := []string{subject}
+	if strings.HasSuffix(subject, "Impl") && len(subject) > len("Impl") {
+		stems = append(stems, strings.TrimSuffix(subject, "Impl"))
 	}
-
-	var testFiles []string
-	for path := range allFiles {
-		pNorm := filepath.ToSlash(path)
-		for _, cand := range candidates {
-			if strings.HasSuffix(pNorm, cand) {
-				testFiles = append(testFiles, path)
-				break
-			}
+	exact := make(map[string]bool)
+	var prefixes []string
+	for _, st := range stems {
+		for _, n := range []string{
+			st + "_test", "test_" + st, st + ".test", st + ".spec",
+			st + "Test", st + "Tests", st + "IT", st + "ITCase", "Test" + st,
+		} {
+			exact[n] = true
+			search.Names = append(search.Names, n)
 		}
-	}
-
-	// If no direct file match, search by symbol
-	if len(testFiles) == 0 {
-		testQuery := "Test" + target
-		syms, _ := FindSymbols(ctx, database, testQuery)
-		seen := make(map[string]bool)
-		for _, s := range syms {
-			if !seen[s.FilePath] {
-				seen[s.FilePath] = true
-				testFiles = append(testFiles, s.FilePath)
-			}
+		if isType {
+			prefixes = append(prefixes, st)
+			search.Names = append(search.Names, st+"*Test", st+"*Tests", st+"*IT")
 		}
 	}
 
 	var results []TestLocation
-	for _, tf := range testFiles {
-		syms, _ := FindSymbolsInFile(ctx, database, tf)
-		var testNames []string
-		for _, s := range syms {
-			if strings.HasPrefix(s.Name, "Test") || strings.HasPrefix(s.Name, "test_") || strings.HasPrefix(s.Name, "it(") || strings.HasPrefix(s.Name, "describe(") {
-				testNames = append(testNames, fmt.Sprintf("%s (L%d)", s.Name, s.LineNumber))
+	matched := make(map[string]bool)
+	var named []string
+	for path := range allFiles {
+		base := filepath.Base(filepath.ToSlash(path))
+		stem := strings.TrimSuffix(base, filepath.Ext(base))
+		if exact[stem] {
+			named = append(named, path)
+			continue
+		}
+		for _, pre := range prefixes {
+			if strings.HasPrefix(stem, pre) && (strings.HasSuffix(stem, "Test") || strings.HasSuffix(stem, "Tests") || strings.HasSuffix(stem, "IT")) {
+				named = append(named, path)
+				break
 			}
 		}
-		results = append(results, TestLocation{
-			TestFilePath: tf,
-			TestNames:    testNames,
-		})
+	}
+	sort.Strings(named)
+	for _, p := range named {
+		matched[p] = true
+		results = append(results, TestLocation{TestFilePath: p, Reason: "named after " + subject})
 	}
 
-	return results, nil
+	// Test files that use the type without being named after it. Short or
+	// lower-case names (functions, `auth`) would match too much text.
+	if isType && len(subject) >= 4 {
+		search.MentionSearch = true
+		mentions, more := testFilesMentioning(ctx, database, subject, matched)
+		search.MoreMentions = more
+		for _, p := range mentions {
+			matched[p] = true
+			results = append(results, TestLocation{TestFilePath: p, Reason: "mentions " + subject})
+		}
+	}
+
+	// Last resort, as before: a test symbol named Test<target>.
+	if len(results) == 0 {
+		syms, _ := FindSymbols(ctx, database, "Test"+subject)
+		for _, s := range syms {
+			if !matched[s.FilePath] {
+				matched[s.FilePath] = true
+				results = append(results, TestLocation{TestFilePath: s.FilePath, Reason: "declares Test" + subject})
+			}
+		}
+	}
+
+	for i := range results {
+		syms, _ := FindSymbolsInFile(ctx, database, results[i].TestFilePath)
+		for _, s := range syms {
+			if IsTestSymbol(s) {
+				results[i].TestNames = append(results[i].TestNames, fmt.Sprintf("%s (L%d)", s.Name, s.LineNumber))
+			}
+		}
+	}
+	return results, search, nil
+}
+
+// testSubject reduces a find-tests target to the file or type name test
+// files are named after, and reports whether it names a type (which test
+// files are also searched for by text).
+func testSubject(target string) (string, bool) {
+	t := strings.TrimSpace(filepath.ToSlash(target))
+	// `path/File.java:method` → the file.
+	if i := strings.LastIndex(t, ":"); i > 0 && codeExtensions[strings.ToLower(filepath.Ext(t[:i]))] {
+		t = t[:i]
+	}
+	base := t
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	if ext := filepath.Ext(base); codeExtensions[strings.ToLower(ext)] {
+		name := strings.TrimSuffix(base, ext)
+		return name, startsUpper(name)
+	}
+	// `pkg.Type.method`, `Type.method` or `pkg.Type`: the last segment that
+	// starts with a capital letter is the type.
+	if strings.Contains(base, ".") {
+		parts := strings.Split(base, ".")
+		for i := len(parts) - 1; i >= 0; i-- {
+			if startsUpper(parts[i]) {
+				return parts[i], true
+			}
+		}
+		return parts[len(parts)-1], false
+	}
+	return base, startsUpper(base)
+}
+
+func startsUpper(s string) bool { return s != "" && s[0] >= 'A' && s[0] <= 'Z' }
+
+// IsTestPath reports whether path is a test file by the conventions of the
+// languages codive indexes.
+func IsTestPath(path string) bool {
+	p := "/" + filepath.ToSlash(path)
+	lower := strings.ToLower(p)
+	for _, dir := range []string{"/test/", "/tests/", "/__tests__/", "/spec/", "/testing/"} {
+		if strings.Contains(lower, dir) {
+			return true
+		}
+	}
+	base := p[strings.LastIndex(p, "/")+1:]
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	lb := strings.ToLower(base)
+	return strings.Contains(lb, "_test.") || strings.Contains(lb, ".test.") || strings.Contains(lb, ".spec.") ||
+		strings.HasPrefix(lb, "test_") ||
+		strings.HasSuffix(stem, "Test") || strings.HasSuffix(stem, "Tests") || strings.HasSuffix(stem, "IT") ||
+		(strings.HasPrefix(stem, "Test") && len(stem) > 4 && startsUpper(stem[4:]))
+}
+
+// IsTestSymbol reports whether s is a test case: a JUnit/TestNG/xUnit method
+// annotated as a test, a Go `TestX`, a Python `test_x`, or a JS `it(`/`describe(`.
+func IsTestSymbol(s SymbolRecord) bool {
+	if s.Kind == "annotation" || s.Kind == "dependency" {
+		return false
+	}
+	for _, ann := range []string{"@Test", "@ParameterizedTest", "@RepeatedTest", "@TestFactory", "[Fact", "[Theory", "[Test", "[TestMethod"} {
+		if strings.Contains(s.Signature, ann) {
+			return true
+		}
+	}
+	return strings.HasPrefix(s.Name, "Test") || strings.HasPrefix(s.Name, "test") ||
+		strings.HasPrefix(s.Name, "it(") || strings.HasPrefix(s.Name, "describe(")
+}
+
+// testFilesMentioning returns the indexed test files whose text contains
+// name as a word, skipping those in skip, at most maxTestMentions of them.
+func testFilesMentioning(ctx context.Context, database *sql.DB, name string, skip map[string]bool) ([]string, bool) {
+	rows, err := database.QueryContext(ctx, `
+		SELECT path FROM file_fts WHERE file_fts MATCH ?;
+	`, `"`+strings.ReplaceAll(name, `"`, `""`)+`"`)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+	var out []string
+	more := false
+	for rows.Next() {
+		var p string
+		if rows.Scan(&p) != nil || skip[p] || !IsTestPath(p) {
+			continue
+		}
+		if len(out) == maxTestMentions {
+			more = true
+			break
+		}
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out, more
 }
 
 // FindCallees locates symbols declared in the codebase that are referenced inside the given symbol's definition.
@@ -1964,4 +2150,3 @@ func FindFiles(ctx context.Context, database *sql.DB, pattern string, limit int)
 	}
 	return files, rows.Err()
 }
-
