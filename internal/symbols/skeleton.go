@@ -59,16 +59,20 @@ func GenerateSkeleton(relPath string, language string, content []byte, syms []db
 		return syms[i].LineNumber < syms[j].LineNumber
 	})
 
-	// Compute end lines: symbol body ends just before the next symbol's declaration
-	// (conservative estimate — real end-line needs a full parser)
+	// Each symbol's [start, end]: start includes its doc comment and
+	// annotations, end is the line that closes its body. Where the extent
+	// can't be found, the body is taken to end before the next symbol.
+	extents := Extents(language, content, syms)
 	endLines := make([]int, len(syms))
+	docStarts := make([]int, len(syms))
 	for i := range syms {
+		decl := syms[i].LineNumber
+		if ext := extents[i]; ext[1] >= decl {
+			endLines[i], docStarts[i] = ext[1], ext[0]
+			continue
+		}
 		if i+1 < len(syms) {
-			next := syms[i+1].LineNumber - 1
-			if next < syms[i].LineNumber {
-				next = syms[i].LineNumber
-			}
-			endLines[i] = next
+			endLines[i] = max(syms[i+1].LineNumber-1, decl)
 		} else {
 			endLines[i] = totalLines
 		}
@@ -95,8 +99,7 @@ func GenerateSkeleton(relPath string, language string, content []byte, syms []db
 	classDecl := findClassDecl(syms)
 
 	if classDecl != nil {
-		sig := formatSig(classDecl.Signature)
-		sb.WriteString(sig + " {\n")
+		sb.WriteString(openingSig(classDecl.Signature) + " {\n")
 	}
 
 	indent := ""
@@ -105,34 +108,43 @@ func GenerateSkeleton(relPath string, language string, content []byte, syms []db
 	}
 
 	// ── Symbol entries ────────────────────────────────────────────────────────
+	declarations := 0
 	for i, sym := range syms {
+		if sym.Kind != "annotation" && sym.Kind != "dependency" {
+			declarations++
+		}
 		// Skip the class declaration itself — we already rendered it above
-		if classDecl != nil && sym.Name == classDecl.Name && sym.Kind == classDecl.Kind {
+		if classDecl != nil && sym.Name == classDecl.Name && sym.Kind == classDecl.Kind && sym.LineNumber == classDecl.LineNumber {
 			continue
 		}
 
 		start := sym.LineNumber
 		end := endLines[i]
+		lineRange := fmt.Sprintf("L%d–L%d", start, end)
+		if docStarts[i] > 0 && docStarts[i] < start {
+			lineRange += fmt.Sprintf(" (doc from L%d)", docStarts[i])
+		}
 
 		// Compute a human-readable section label from the symbol
 		label := sectionLabel(sym)
 
 		switch sym.Kind {
 		case "class", "struct", "interface", "enum", "record", "trait", "type":
-			sig := formatSig(sym.Signature)
-			sb.WriteString(fmt.Sprintf("%s// L%d: %s\n", indent, start, label))
+			sig := openingSig(sym.Signature)
+			sb.WriteString(fmt.Sprintf("%s// %s: %s\n", indent, lineRange, label))
 			sb.WriteString(fmt.Sprintf("%s%s\n\n", indent, sig))
 
 		case "function", "method", "impl", "constructor":
-			sig := formatSig(sym.Signature)
-			// Strip trailing { if the signature already has one
-			sig = strings.TrimRight(strings.TrimRight(sig, " "), "{")
-			sig = strings.TrimRight(sig, " ")
-			sb.WriteString(fmt.Sprintf("%s// L%d–L%d: %s\n", indent, start, end, label))
+			sig := openingSig(sym.Signature)
+			sb.WriteString(fmt.Sprintf("%s// %s: %s\n", indent, lineRange, label))
 			sb.WriteString(fmt.Sprintf("%s%s { ... }\n\n", indent, sig))
 
 		case "annotation":
-			// Spring/Java annotations: show on one line without body
+			// An annotation written on a declaration is already part of that
+			// declaration's signature; show only ones that stand alone.
+			if annotatesNext(syms, i) {
+				continue
+			}
 			sig := formatSig(sym.Signature)
 			sb.WriteString(fmt.Sprintf("%s%s  // L%d\n", indent, sig, start))
 
@@ -150,7 +162,7 @@ func GenerateSkeleton(relPath string, language string, content []byte, syms []db
 		sb.WriteString("}\n")
 	}
 
-	sb.WriteString(fmt.Sprintf("\n// (%d symbols indexed)\n", len(syms)))
+	sb.WriteString(fmt.Sprintf("\n// (%d declarations indexed)\n", declarations))
 	return strings.TrimRight(sb.String(), "\n")
 }
 
@@ -258,33 +270,79 @@ func findClassDecl(syms []db.SymbolRecord) *db.SymbolRecord {
 // sectionLabel returns a human-readable description for a symbol's collapsed section.
 func sectionLabel(sym db.SymbolRecord) string {
 	name := sym.Name
-	// Heuristics for common patterns
+	is := func(verbs ...string) bool {
+		for _, v := range verbs {
+			if hasVerbPrefix(name, v) {
+				return true
+			}
+		}
+		return false
+	}
+	// Heuristics for common patterns. They read the name only, so a verb
+	// counts only as a whole word: `settle` is not a setter.
 	switch {
 	case strings.EqualFold(name, "constructor") || strings.HasSuffix(name, "Constructor"):
 		return "Constructor & initialization"
-	case strings.HasPrefix(strings.ToLower(name), "get"):
+	case is("get"):
 		return fmt.Sprintf("Getter: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "set"):
+	case is("set"):
 		return fmt.Sprintf("Setter: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "create") || strings.HasPrefix(strings.ToLower(name), "save"):
+	case is("create", "save"):
 		return fmt.Sprintf("Create / persist: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "delete") || strings.HasPrefix(strings.ToLower(name), "remove"):
+	case is("delete", "remove"):
 		return fmt.Sprintf("Delete / cleanup: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "find") || strings.HasPrefix(strings.ToLower(name), "fetch") || strings.HasPrefix(strings.ToLower(name), "query"):
+	case is("find", "fetch", "query"):
 		return fmt.Sprintf("Query / fetch: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "update") || strings.HasPrefix(strings.ToLower(name), "modify"):
+	case is("update", "modify"):
 		return fmt.Sprintf("Update: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "handle") || strings.HasPrefix(strings.ToLower(name), "process"):
+	case is("handle", "process"):
 		return fmt.Sprintf("Handler: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "validate") || strings.HasPrefix(strings.ToLower(name), "check"):
+	case is("validate", "check"):
 		return fmt.Sprintf("Validation: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "send") || strings.HasPrefix(strings.ToLower(name), "publish") || strings.HasPrefix(strings.ToLower(name), "emit"):
+	case is("send", "publish", "emit"):
 		return fmt.Sprintf("Event / messaging: %s", name)
-	case strings.HasPrefix(strings.ToLower(name), "test") || strings.HasSuffix(strings.ToLower(name), "test"):
+	case is("test") || strings.HasSuffix(strings.ToLower(name), "test"):
 		return fmt.Sprintf("Test: %s", name)
 	default:
 		return name
 	}
+}
+
+// hasVerbPrefix reports whether name starts with verb as a whole word:
+// `getName`, `get_name` and `Get` do; `getaway` and `settle` don't.
+func hasVerbPrefix(name, verb string) bool {
+	if len(name) < len(verb) || !strings.EqualFold(name[:len(verb)], verb) {
+		return false
+	}
+	if len(name) == len(verb) {
+		return true
+	}
+	c := name[len(verb)]
+	return c == '_' || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// openingSig is a declaration's signature without the `{` that opens its
+// body, so the skeleton can add its own.
+func openingSig(sig string) string {
+	sig = formatSig(sig)
+	sig = strings.TrimSpace(strings.TrimSuffix(sig, "{"))
+	return sig
+}
+
+// annotatesNext reports whether the annotation entry syms[i] belongs to the
+// next declaration, whose signature already shows it.
+func annotatesNext(syms []db.SymbolRecord, i int) bool {
+	ann := formatSig(syms[i].Signature)
+	for j := i + 1; j < len(syms); j++ {
+		switch syms[j].Kind {
+		case "annotation":
+			continue
+		case "dependency":
+			return false
+		}
+		return strings.Contains(formatSig(syms[j].Signature), ann)
+	}
+	return false
 }
 
 // formatSig cleans up a signature for display: removes extra whitespace.

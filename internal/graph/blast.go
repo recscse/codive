@@ -31,7 +31,12 @@ func AnalyzeBlast(ctx context.Context, database *sql.DB, rootDir, symbol string)
 	if err := EnsureFresh(ctx, database, rootDir); err != nil {
 		return nil, err
 	}
+	return AnalyzeBlastStored(ctx, database, symbol)
+}
 
+// AnalyzeBlastStored is AnalyzeBlast on the graph as stored, without
+// bringing it up to date first (see Prepare).
+func AnalyzeBlastStored(ctx context.Context, database *sql.DB, symbol string) (*BlastResult, error) {
 	name, file, qual := strings.TrimSpace(symbol), "", ""
 	if i := strings.LastIndex(name, ":"); i >= 0 {
 		file, name = strings.ReplaceAll(name[:i], "\\", "/"), name[i+1:]

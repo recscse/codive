@@ -1049,8 +1049,12 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		if d, ok := args["depth"].(float64); ok && d > 0 {
 			maxDepth = int(d)
 		}
-		if err := graph.EnsureFresh(ctx, targetDB, targetDir); err != nil {
+		st, err := s.prepareGraph(ctx, targetDB, targetDir)
+		if err != nil {
 			return nil, err
+		}
+		if !st.Usable() {
+			return graphUnavailable(st), nil
 		}
 		startID, err := graph.ResolveNodeRef(ctx, targetDB, nodeID)
 		if err != nil {
@@ -1061,15 +1065,15 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 			return nil, err
 		}
 		if f, _ := args["format"].(string); f == "text" {
-			return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: graph.FormatFlow(flow)}}}, nil
+			return withGraphNote(&ToolCallResult{Content: []ContentItem{{Type: "text", Text: graph.FormatFlow(flow)}}}, st), nil
 		}
 		outBytes, _ := json.MarshalIndent(flow, "", "  ")
-		return &ToolCallResult{
+		return withGraphNote(&ToolCallResult{
 			Content: []ContentItem{{
 				Type: "text",
 				Text: string(outBytes),
 			}},
-		}, nil
+		}, st), nil
 
 	case "get_relationships":
 		relation, _ := args["relation"].(string)
@@ -1077,8 +1081,12 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		if strings.TrimSpace(relation) == "" {
 			return nil, fmt.Errorf("relation is required: one of %s", strings.Join(graph.RelationNames, ", "))
 		}
-		if err := graph.EnsureFresh(ctx, targetDB, targetDir); err != nil {
+		st, err := s.prepareGraph(ctx, targetDB, targetDir)
+		if err != nil {
 			return nil, err
+		}
+		if !st.Usable() {
+			return graphUnavailable(st), nil
 		}
 		items, err := graph.Relationships(ctx, targetDB, relation, symbol)
 		if err != nil {
@@ -1088,27 +1096,31 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		if f, _ := args["format"].(string); f == "json" {
 			text = graph.MarshalRelationships(items)
 		}
-		return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: text}}}, nil
+		return withGraphNote(&ToolCallResult{Content: []ContentItem{{Type: "text", Text: text}}}, st), nil
 
 	case "get_codebase_graph":
 		limit := 2000
 		if l, ok := args["limit"].(float64); ok && l > 0 {
 			limit = int(l)
 		}
-		if err := graph.EnsureFresh(ctx, targetDB, targetDir); err != nil {
+		st, err := s.prepareGraph(ctx, targetDB, targetDir)
+		if err != nil {
 			return nil, err
+		}
+		if !st.Usable() {
+			return graphUnavailable(st), nil
 		}
 		snapshot, err := graph.LoadGraph(ctx, targetDB, limit)
 		if err != nil {
 			return nil, err
 		}
 		outBytes, _ := json.MarshalIndent(snapshot, "", "  ")
-		return &ToolCallResult{
+		return withGraphNote(&ToolCallResult{
 			Content: []ContentItem{{
 				Type: "text",
 				Text: string(outBytes),
 			}},
-		}, nil
+		}, st), nil
 	case "get_repo_map":
 		maxDepth := 0
 		if d, ok := args["max_depth"].(float64); ok && d > 0 {
@@ -1128,16 +1140,11 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		if err != nil {
 			return nil, err
 		}
-		allSymbols, err := db.GetAllSymbols(ctx, targetDB)
+		// Counts only: loading every symbol of a large repository to show a
+		// few hundred of them used to run past the call's deadline.
+		symbolCounts, err := db.SymbolCountsByFile(ctx, targetDB)
 		if err != nil {
 			return nil, err
-		}
-
-		symbolsByFile := make(map[string][]db.SymbolRecord)
-		if includeSymbols {
-			for _, sym := range allSymbols {
-				symbolsByFile[sym.FilePath] = append(symbolsByFile[sym.FilePath], sym)
-			}
 		}
 
 		filterNorm := filepath.ToSlash(dirFilter)
@@ -1185,17 +1192,39 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		}
 		sort.Strings(dirs)
 
+		totalSymbols := 0
+		for _, p := range filePaths {
+			totalSymbols += symbolCounts[p]
+		}
+
 		maxChars := tokenBudget * 4
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("# Repository Map: `%s`\n", targetDir))
-		sb.WriteString(fmt.Sprintf("> 📍 **Workspace Root**: `%s` | **Indexed Files**: %d | **Total Symbols**: %d\n\n", targetDir, len(filePaths), len(allSymbols)))
+		sb.WriteString(fmt.Sprintf("> 📍 **Workspace Root**: `%s` | **Indexed Files**: %d | **Total Symbols**: %d\n\n", targetDir, len(filePaths), totalSymbols))
 
-		// Pre-render file entries for proportional budgeting
+		// Too many directories to list even one file each within the budget:
+		// summarise by module instead, so the map stays a map.
+		headerChars := 0
+		for _, d := range dirs {
+			headerChars += len(d) + 8
+		}
+		if headerChars > maxChars/2 {
+			sb.WriteString(moduleSummary(filePaths, allFiles, symbolCounts, filterNorm, maxChars-sb.Len()))
+			return &ToolCallResult{
+				Content: []ContentItem{{Type: "text", Text: strings.TrimSpace(sb.String())}},
+			}, nil
+		}
+
+		// File entries are rendered when the budget reaches them, so symbols
+		// are loaded only for files that are shown.
 		renderEntry := func(f string) string {
 			fileRec := allFiles[f]
-			syms := symbolsByFile[f]
+			var syms []db.SymbolRecord
+			if includeSymbols && symbolCounts[f] > 0 {
+				syms, _ = db.FindSymbolsInFile(ctx, targetDB, f)
+			}
 			var b strings.Builder
-			if len(syms) == 0 || !includeSymbols {
+			if len(syms) == 0 {
 				b.WriteString(fmt.Sprintf("  📄 `%s` (%s, %d bytes)\n", filepath.Base(f), fileRec.Language, fileRec.SizeBytes))
 			} else {
 				b.WriteString(fmt.Sprintf("  📄 `%s` (%s, %d bytes) — %d symbols:\n", filepath.Base(f), fileRec.Language, fileRec.SizeBytes, len(syms)))
@@ -1210,9 +1239,14 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 			return b.String()
 		}
 
-		renderedEntries := make(map[string]string, len(filePaths))
-		for _, f := range filePaths {
-			renderedEntries[f] = renderEntry(f)
+		renderedEntries := make(map[string]string)
+		entry := func(f string) string {
+			e, ok := renderedEntries[f]
+			if !ok {
+				e = renderEntry(f)
+				renderedEntries[f] = e
+			}
+			return e
 		}
 
 		filesToShow := make(map[string]int, len(dirs))
@@ -1234,7 +1268,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 			for _, d := range dirs {
 				files := dirMap[d]
 				if round < len(files) {
-					cost := len(renderedEntries[files[round]])
+					cost := len(entry(files[round]))
 					if currentChars+cost <= maxChars || filesToShow[d] == 0 {
 						filesToShow[d]++
 						currentChars += cost
@@ -1257,7 +1291,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 			shownCount := filesToShow[d]
 			files := dirMap[d]
 			for i := 0; i < shownCount && i < len(files); i++ {
-				sb.WriteString(renderedEntries[files[i]])
+				sb.WriteString(entry(files[i]))
 			}
 			if shownCount < len(files) {
 				omitted := len(files) - shownCount
@@ -1339,7 +1373,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 
 		for i, sym := range syms {
 			// Semantic classification
-			role := classifySymbolRole(sym.FilePath, sym.Kind)
+			role := classifySymbolRole(sym)
 
 			sb.WriteString(fmt.Sprintf("%d. **[%s]** `%s`\n", i+1, role, sym.Name))
 			sb.WriteString(fmt.Sprintf("   - **File:** `%s` (L%d)\n", sym.FilePath, sym.LineNumber))
@@ -1453,8 +1487,9 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 
 		// Languages with a resolved call graph (Java) answer from it, with the
 		// evidence for each call; the rest use the symbol index.
-		if text, ok := graphCallees(ctx, targetDB, targetDir, symbol); ok {
-			return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: text}}}, nil
+		text, ok, graphNote := graphCallees(ctx, targetDB, targetDir, symbol)
+		if ok {
+			return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: appendNote(text, graphNote)}}}, nil
 		}
 
 		callees, err := db.FindCallees(ctx, targetDB, symbol)
@@ -1464,7 +1499,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 
 		if len(callees) == 0 {
 			return &ToolCallResult{
-				Content: []ContentItem{{Type: "text", Text: fmt.Sprintf("No internal callees found inside '%s'", symbol)}},
+				Content: []ContentItem{{Type: "text", Text: appendNote(fmt.Sprintf("No internal callees found inside '%s'", symbol), graphNote)}},
 			}, nil
 		}
 
@@ -1483,35 +1518,38 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 			return nil, fmt.Errorf("target argument is required")
 		}
 
-		tests, err := db.FindTestsFor(ctx, targetDB, target)
+		tests, search, err := db.FindTestsForDetailed(ctx, targetDB, target)
 		if err != nil {
 			return nil, err
 		}
 		// Tests the graph links to the symbol by evidence (calls, requests to
 		// its endpoint, @WebMvcTest, @InjectMocks), before name matches.
-		linked := graphTests(ctx, targetDB, targetDir, target)
-
-		if len(tests) == 0 {
-			if linked != "" {
-				return &ToolCallResult{Content: []ContentItem{{Type: "text", Text: linked}}}, nil
-			}
-			return &ToolCallResult{
-				Content: []ContentItem{{Type: "text", Text: fmt.Sprintf("No test files found for '%s'", target)}},
-			}, nil
-		}
+		linked, graphNote := graphTests(ctx, targetDB, targetDir, target)
 
 		var sb strings.Builder
 		sb.WriteString(linked)
-		sb.WriteString(fmt.Sprintf("Found %d test suite(s) for '%s' by name:\n\n", len(tests), target))
-		for i, t := range tests {
-			sb.WriteString(fmt.Sprintf("%d. 🧪 %s\n", i+1, t.TestFilePath))
-			for _, name := range t.TestNames {
-				sb.WriteString(fmt.Sprintf("   • %s\n", name))
+		if len(tests) == 0 {
+			if linked == "" {
+				// Never a bare "none": say what was searched, so a miss can be
+				// told apart from tests the search can't see.
+				sb.WriteString(fmt.Sprintf("No test files found for '%s' (searched %d indexed files).\n", target, search.FilesIndexed))
 			}
-			sb.WriteString("\n")
+		} else {
+			sb.WriteString(fmt.Sprintf("Found %d test file(s) for '%s':\n\n", len(tests), target))
+			for i, t := range tests {
+				sb.WriteString(fmt.Sprintf("%d. 🧪 %s  (%s)\n", i+1, t.TestFilePath, t.Reason))
+				for _, name := range t.TestNames {
+					sb.WriteString(fmt.Sprintf("   • %s\n", name))
+				}
+				sb.WriteString("\n")
+			}
+			if search.MoreMentions {
+				sb.WriteString("More test files mention it than are listed; use find_references for the full set.\n")
+			}
 		}
+		sb.WriteString(testSearchNote(search, graphNote))
 		return &ToolCallResult{
-			Content: []ContentItem{{Type: "text", Text: sb.String()}},
+			Content: []ContentItem{{Type: "text", Text: strings.TrimSpace(sb.String())}},
 		}, nil
 
 	case "get_file_skeleton":
@@ -1894,11 +1932,17 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 			return nil, fmt.Errorf("symbol argument is required")
 		}
 
-		exact, graphErr := graph.AnalyzeBlast(ctx, targetDB, targetDir, symbol)
-		if graphErr == nil && exact != nil {
-			return &ToolCallResult{
-				Content: []ContentItem{{Type: "text", Text: exact.Format()}},
-			}, nil
+		// The graph answer when the graph can give one; a build that takes
+		// longer than the wait carries on in the background, and this call
+		// answers from the previous graph or from text search, saying so.
+		st, graphErr := s.prepareGraph(ctx, targetDB, targetDir)
+		if graphErr == nil && st.Usable() {
+			exact, err := graph.AnalyzeBlastStored(ctx, targetDB, symbol)
+			if err == nil && exact != nil {
+				return &ToolCallResult{
+					Content: []ContentItem{{Type: "text", Text: appendNote(exact.Format(), st.Note())}},
+				}, nil
+			}
 		}
 
 		res, err := db.AnalyzeBlastRadius(ctx, targetDB, symbol)
@@ -1907,6 +1951,9 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		}
 
 		var sb strings.Builder
+		if !st.Usable() {
+			sb.WriteString(st.Note() + "\n\n")
+		}
 		sb.WriteString(fmt.Sprintf("💥 Blast Radius Analysis for '%s' (text search by name, no call graph for this symbol):\n\n", res.Symbol))
 		plus := ""
 		if res.MoreReferences {
@@ -2192,17 +2239,15 @@ func (s *Server) ensureFreshSymbols(ctx context.Context, database *sql.DB, rootD
 // ── LLM-output helpers ─────────────────────────────────────────────────────
 
 // classifySymbolRole returns a human-readable semantic role for display in
-// find_symbol results. It distinguishes definitions, tests, and mocks.
-func classifySymbolRole(filePath, kind string) string {
-	lower := strings.ToLower(filepath.ToSlash(filePath))
-	isTest := strings.Contains(lower, "_test.") ||
-		strings.Contains(lower, "/test/") ||
-		strings.Contains(lower, "spec.") ||
-		strings.Contains(lower, "test.java") ||
-		strings.HasPrefix(filepath.Base(lower), "test")
-
+// find_symbol results. It distinguishes definitions, tests, and mocks. Every
+// symbol in a test file starts with "Test"; only a real test (`@Test`,
+// `TestX`, `test_x`, `it(`) is a "Test Case", so a helper, a fixture or a
+// mock setup in a test file is not reported as one.
+func classifySymbolRole(sym db.SymbolRecord) string {
+	isTest := db.IsTestPath(sym.FilePath)
+	kind := sym.Kind
 	switch {
-	case isTest && (kind == "function" || kind == "method"):
+	case isTest && (kind == "function" || kind == "method") && db.IsTestSymbol(sym):
 		return "Test Case"
 	case isTest:
 		return "Test Helper"

@@ -528,16 +528,6 @@ func filesFingerprint(allFiles map[string]db.FileRecord) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// EnsureFresh rebuilds the graph if the file index changed since it was last built.
-func EnsureFresh(ctx context.Context, database *sql.DB, rootDir string) error {
-	stale, err := IsStale(ctx, database)
-	if err != nil || !stale {
-		return err
-	}
-	_, err = BuildGraph(ctx, database, rootDir)
-	return err
-}
-
 func hasGoFiles(allFiles map[string]db.FileRecord) bool {
 	for _, rec := range allFiles {
 		if rec.Language == "Go" {
