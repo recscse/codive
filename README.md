@@ -1,73 +1,111 @@
-# codive — Local Code Knowledge Graph for AI Coding Agents
+# codive
 
-> **A local-first codebase context engine for AI coding agents. Codive indexes source and symbols into SQLite and exposes focused MCP tools. Go and Java have call-graph analysis; other supported languages provide symbol extraction. No hosted Codive service, vector database, or telemetry.**
+**A local code index for AI coding agents.** Instead of reading whole files, your agent asks codive for a file's outline, one definition, the callers of a method, or the tests to run, and gets just that. It runs on your machine, stores everything in a SQLite file inside your repository, and works with any client that speaks MCP: Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, Antigravity, Cline, Codex CLI and others.
 
 [![CI](https://github.com/recscse/codive/actions/workflows/ci.yml/badge.svg)](https://github.com/recscse/codive/actions)
 [![Release](https://img.shields.io/github/v/release/recscse/codive?style=flat-square)](https://github.com/recscse/codive/releases)
-[![Downloads](https://img.shields.io/github/downloads/recscse/codive/total?style=flat-square&color=20c20e&label=Downloads)](https://github.com/recscse/codive/releases)
 [![Go Report Card](https://goreportcard.com/badge/github.com/recscse/codive)](https://goreportcard.com/report/github.com/recscse/codive)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 
----
+## What it looks like
 
-## 🏛️ Why codive? (Understand Your Code — Don't Grep It)
+Before changing `OrderServiceImpl.placeOrder` in a Spring Boot service, the agent asks what the change can break:
 
-When AI coding assistants (Claude Code, Cursor, Google Antigravity, VS Code, Windsurf) work on real-world repositories, they face three bottlenecks:
-1. **Token Exhaustion & Lost-in-the-Middle**: Dumping multi-thousand-line files into the context window uses up the context window on code the agent doesn't need.
-2. **Slow, Blind Grep**: Raw regex searches take seconds on large repos and lack cross-file caller awareness, causing agents to break downstream API contracts.
-3. **Fuzzy Vector Drift**: Vector embeddings guess approximate semantic similarity rather than deterministic syntactic truth, hallucinating caller connections.
+```text
+$ codive blast OrderServiceImpl.placeOrder
+Blast radius for 'placeOrder': 1 definition(s)
 
-`codive` indexes supported declarations and source text into a local SQLite database (WAL mode), then exposes **18 MCP tools** for symbol lookup, code search, context packing, and repository navigation. Go uses a type-checked graph and Java adds resolved call relationships; other supported languages provide symbol extraction, not equivalent call-edge coverage.
+src/main/java/com/acme/shop/order/OrderServiceImpl.java:28  OrderServiceImpl.placeOrder(Long customerId, List<OrderItem> items): Order
+  Risk: LOW | 1 direct, 1 indirect callers | 2 file(s) | 1 test(s)
+  Callers found by: 1 type-resolved, 1 interface-dispatch
+  Direct callers:
+    OrderController.create (src/main/java/com/acme/shop/order/OrderController.java:24)  - calls OrderService.placeOrder, which this implements
+  Indirect callers (2 hops):
+    POST /api/orders (src/main/java/com/acme/shop/order/OrderController.java:23)
+  Affected entry points:
+    POST /api/orders (src/main/java/com/acme/shop/order/OrderController.java:23)
+  Tests to run:
+    OrderServiceImplTest.placeOrderSavesAndCharges (src/test/java/com/acme/shop/order/OrderServiceImplTest.java:34)  - linked to OrderServiceImpl.placeOrder
+```
 
----
+The controller calls the `OrderService` interface, not the class, and a text search for `OrderServiceImpl` would not have found it. This is unedited output on the small Spring Boot project in [`internal/graph/testdata/springshop`](internal/graph/testdata/springshop); the agent gets the same answer from the `blast_radius` tool.
 
-## 📦 Three Tangible Outputs Every Run
+## Install
 
-Running `codive init` or `codive serve` produces three deterministic local assets:
+```powershell
+# Windows (PowerShell)
+irm https://recscse.github.io/codive/install.ps1 | iex; codive setup
+```
+```bash
+# macOS / Linux
+curl -fsSL https://recscse.github.io/codive/install.sh | bash && codive setup
+```
 
-1. **`.codive/index.db` (Local SQLite WAL Engine)**:
-   A local SQLite database storing indexed file text, extracted symbols, search indexes, and Go call-graph data. Codive does not upload the index to a Codive-hosted service.
-2. **`codive web` (Local Code Explorer)**:
-   An embedded HTTP server at `http://127.0.0.1:7890` with symbol search, a package map, callers and callees, execution flow, blast radius, and a live source view. It works offline; use `--port` to change the port.
-3. **18 MCP Tools**:
-   Auto-registers seamlessly into Claude Code, Cursor, Antigravity, and VS Code with one command (`codive setup`).
+Then restart your AI client. That's all: the first time the client opens a repository, codive indexes it in the background (minutes for a large one; a tool call made meanwhile says so and can be repeated).
 
----
+Other ways to install:
+```cmd
+:: Windows (Command Prompt)
+curl -fsSL https://recscse.github.io/codive/install.cmd -o install.cmd && install.cmd && del install.cmd
+```
+```bash
+go install github.com/recscse/codive@latest
+```
 
-## ⚖️ Architectural Matrix: Vector RAG vs. Grep vs. codive
+`codive setup` registers codive with every AI client it finds on your machine and adds a short "how to use codive" section to your agent instruction files. Details are under [What setup changes](#what-setup-changes). To check that everything works:
 
-| Capability | Vector RAG (Embeddings) | Raw File Grep | `codive` Symbol & Call Graph |
+```bash
+codive doctor          # index, client registration, daemon, recent sync failures
+codive daemon status   # the shared background process and the repositories it has open
+```
+
+To upgrade, run `codive upgrade`. The shared background process is replaced by the next client that connects; sessions started before the upgrade keep their small forwarding process until they are restarted.
+
+## What your agent can ask
+
+| Task | Tool | What comes back |
+| :--- | :--- | :--- |
+| Understand a file | `get_file_skeleton` | Declarations with their line ranges, bodies replaced by `{ ... }` |
+| Read one definition | `read_symbol` | One function or method with its doc comment, not the whole file |
+| Read part of a file | `read_file_context` | Up to 1,000 lines plus the file's outline |
+| Find a declaration | `find_symbol` | File, line, kind and signature; a miss says what was searched |
+| Find files | `find_files` | Indexed paths matching a name or glob |
+| Search text | `search_code` | Every matching line with its line number, grouped by file |
+| Who calls this? | `find_callers`, `find_references` | Call sites and usages by name, marked with how each call was resolved where a call graph exists |
+| What does this call? | `find_callees` | Calls made inside a definition |
+| What can a change break? | `blast_radius` | Callers, affected endpoints and jobs, and the tests to run |
+| Which tests cover this? | `find_tests_for` | Test files by name (`foo_test.go`, `test_foo.py`, `foo.spec.ts`, `FooTest`, `FooTests`, `FooIT`, `Foo*Test`) and, for Java, by what they call or mock; every answer says what was searched |
+| Follow a request | `get_execution_flow` | The call path from an endpoint (`GET /api/orders/{id}`) or method, with the evidence for each hop |
+| Structure | `get_relationships` | Implementations, subclasses, injected dependencies, endpoints, Spring components, JPA entities, config keys, tests |
+| Map the repository | `get_repo_map` | A token-budgeted map of folders, files and symbols; a module summary when the repository is too large to list |
+| Work on a feature | `pack_feature_context` | Matching types, functions, skeletons, tests and stored decisions in one reply |
+| Review changes | `get_git_changes` | Uncommitted changes mapped to the functions they touch |
+| Remember decisions | `save_decision`, `get_decisions` | Notes stored in the index and recalled with matching files |
+| Raw graph | `get_codebase_graph` | A bounded snapshot of the code graph |
+
+Every tool takes an optional `workspace_path` for clients that work in several repositories.
+
+## Languages
+
+| Language | How it is read | Symbols | Call graph |
 | :--- | :--- | :--- | :--- |
-| **Parsing Precision** | Approximate / Semantic drift | Flat regex strings | **Deterministic symbol index; Go and Java use language-aware graph analysis** |
-| **Token Consumption** | Chunks raw text | Dumps matching files | **Signatures and line ranges only (via skeletons); see benchmark report for measured sizes** |
-| **Cross-File Call Graph** | Blind | Manual regex | **Type-resolved Go and Java call graphs; other languages have symbol indexing only** |
-| **Refactoring Context** | Approximate | Manual search | **Go and Java `blast_radius` + test discovery; verify results before editing** |
-| **Agent Memory** | Static context | No memory | **`save_decision` durable SQLite memory** |
-| **Runtime & Privacy** | Heavy Python / Cloud API | Local | **Single compiled Go binary, 100% local** |
+| **Go** | `go/parser` and type checking | ✅ | ✅ type-checked |
+| **Java** | Syntax tree (tree-sitter, no JDK needed) plus line patterns | ✅ | ✅ from declared types; Spring Boot and JPA understood ([details](#java-and-spring-boot)) |
+| **TypeScript / JavaScript** | Line patterns | ✅ | Opt-in: `CODIVE_TREESITTER=1` |
+| **Python** | Line patterns | ✅ | Opt-in: `CODIVE_TREESITTER=1` |
+| **C#** | Line patterns | ✅ | ❌ |
+| **Rust** | Line patterns | ✅ | ❌ |
+| **`pom.xml`, `build.gradle`, `package.json`** | Structured parse | Dependencies | — |
 
----
+Everything else (C/C++, Kotlin, Ruby, PHP, shell, SQL, YAML, …) is indexed for full-text search only: `search_code` finds it, `find_symbol` and the call tools do not. Without a call graph, `find_callers` matches by name, so an empty answer is not proof that nothing calls the symbol.
 
-## 🚀 Key Features
+Not extracted today: C# properties, structs and namespaces, Rust macros, Python docstrings as symbols.
 
-- **⚡ Local Queries**: Local SQLite with Write-Ahead Logging (`WAL`), `synchronous = NORMAL`, and `busy_timeout = 10000ms` serves symbol lookups locally.
-- **🦴 Token-Compressed Skeletons (`get_file_skeleton`)**: Replaces function and method bodies with `// L45–L92: label` line ranges and `{ ... }`, so an agent sees a file's whole API at a fraction of its size and then reads only the lines it needs.
-- **📦 1-Shot Feature Bundling (`pack_feature_context`)**: Gathers the stored decisions, types and interfaces, call relationships, file skeletons, implementation functions and test suites that match a topic into one reply, ordered so the code to work on and its tests come last. The topic is split into words (`VerifyCredentials` becomes `verify`, `credentials`) and widened with a built-in synonym list, so `login` also looks for `auth`, `credential` and `verify`. The list is hand-written and covers common concepts only (login, auth, rate limits, database, cache, config, tokens, tests, routes, search, workers); a topic outside it matches on its own words.
-- **🌊 Streaming Full Rebuilds**: Full indexing parses files through a bounded worker pool and writes each completed file into one SQLite transaction. Existing readers keep seeing the last committed index until the replacement is ready; cancellation or a write failure rolls it back.
-- **🗺️ Proportional Architecture Maps (`get_repo_map`)**: Employs two-pass proportional tree budgeting so all modules (including late-alphabet folders like `services/`, `utils/`, `web/`) are guaranteed representation without truncation.
-- **🧠 Session Working-Set Deduplication**: In multi-turn chat sessions with AI agents, re-queries for already-delivered files or symbols return compact reference anchors instead of repeating the content.
-- **💣 Go and Java Blast Radius Analysis (`blast_radius`)**: Uses the language-aware call graphs to trace callers and impacted tests; other languages do not yet have equivalent call-edge coverage.
-- **🔒 Local Index & No Telemetry**: `.codive/index.db` stays on your machine and Codive sends no telemetry. When an MCP tool returns source code, your coding client may send that context to its configured model provider; apply that provider's data controls.
-- **🔁 One Shared Process for All Clients**: Every AI client talks to a single background daemon, so each index has exactly one writer. See *One Shared Process* below.
-- **🔄 Auto-Configuring Multi-Client Setup (`codive setup`)**: Detects and registers the MCP server in Claude Code, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, Antigravity, Cline / Roo Code and Codex CLI.
-- **🩺 `codive doctor`**: Finds the problems that make large repositories slow or wrong: a second index nested inside a repository, an index over 1 GB, an outdated symbol extractor, recent sync failures, `serve` processes running without the daemon, and a daemon of the wrong version.
+## Measured output size
 
----
+Output size of one command against its usual alternative, measured on this repository in a single run (tokens estimated as characters / 4). Method and raw results: [the benchmark report](docs/BENCHMARK_REPORT.md).
 
-## 📊 Benchmarks & Output-Size Measurements
-
-Output size of one command against its usual alternative, measured on this repository in a single run (tokens estimated as characters / 4). Full method and raw results: [the benchmark report](docs/BENCHMARK_REPORT.md).
-
-| Task | Standard tool | codive | Change |
+| Task | Usual tool | codive | Change |
 | :--- | :--- | :--- | :--- |
 | Uncommitted changes (38 files) | `git diff`: 36,661 tokens | 1,906 tokens | 94.8% smaller |
 | Outline of a 2,088-line file | full file: 16,956 tokens | 755 tokens | 95.5% smaller |
@@ -75,27 +113,9 @@ Output size of one command against its usual alternative, measured on this repos
 | Find a function definition | `git grep -n`: 102 tokens | 101 tokens | about the same |
 | Cross-file references | `git grep -n`: 370 tokens | 521 tokens | 40.8% **larger** |
 
-These compare the size of one command's output. They do **not** show that an agent finishes tasks in fewer turns, tokens or minutes; that measurement ([`scripts/agentbench`](scripts/agentbench/README.md)) exists but has not been run yet, so no such claim is made.
+These compare the size of one command's output. They do **not** show that an agent finishes tasks in fewer turns, tokens or minutes: that measurement ([`scripts/agentbench`](scripts/agentbench/README.md)) exists but has not been run yet, so no such claim is made. Scale figures for large repositories are likewise not claimed until [the scale benchmark](docs/SCALE_BENCHMARKS.md) has been run.
 
-For reproducible 10k/50k/100k-file indexing, incremental-sync, SQLite search-latency, database-size, and Go-heap measurements, see [the large-repository scale benchmark](docs/SCALE_BENCHMARKS.md). No scale figures are claimed until the harness has been run and the environment recorded.
-
----
-
-## 🌐 Supported Languages & Symbol Extractors
-
-| Language | How it is read | What is extracted |
-| :--- | :--- | :--- |
-| **Go** | Real parser (`go/parser`) | Functions, methods (with receiver), structs, interfaces, other types and aliases |
-| **TypeScript / JavaScript** | Line patterns | Functions, arrow-function constants, classes, class methods, interfaces, type aliases, enums |
-| **Python** | Line patterns | Functions and `async` functions (methods included, listed as functions), classes, with their decorators |
-| **Java** | Line patterns, plus a tree-sitter syntax tree | Classes, interfaces, records, enums, annotation types, methods (including interface methods without modifiers) and constructors, Spring annotations. The call graph and Spring/JPA relationships come from the syntax tree; see *Java and Spring Boot* below |
-| **C#** | Line patterns (shared with Java) | Classes, interfaces, records, enums, methods |
-| **Rust** | Line patterns | Functions, structs, enums, traits, `impl` blocks |
-| **`pom.xml`, `build.gradle`, `package.json`** | Structured parse | Project and dependency entries |
-
-Declarations whose parameter list spans several lines are handled. Everything else (C/C++, Kotlin, Ruby, PHP, shell, SQL, YAML, …) is indexed for **full-text search only**: `search_code` finds it, `find_symbol` and the call tools do not. Not extracted today: C# properties, structs and namespaces, Rust macros, Python docstrings as symbols.
-
-### Java and Spring Boot
+## Java and Spring Boot
 
 Java files are parsed with tree-sitter (pure Go, no JDK needed). Type names are resolved the way `javac` scopes them: nested types, single-type imports, the file's package, on-demand imports, then `java.lang`. Jars are not read, so a type from a dependency is known only by its imported name and is never matched to a same-named class in your code. Set `CODIVE_JAVA_AST=0` to turn the pass off.
 
@@ -114,252 +134,121 @@ Java files are parsed with tree-sitter (pure Go, no JDK needed). Type names are 
 | Tests: `@Test` methods, what they call, MockMvc/TestRestTemplate requests → endpoints, `@WebMvcTest`, `@InjectMocks`, `FooTest` → `Foo` | ✅ / ⚠️ | Calls and annotations are direct; URL and name matching are labelled as inferences. Calls on Mockito mocks are not counted as testing |
 | Lambda parameters, generic type inference, reflection, AOP proxies, XML config | ❌ | Reported as unresolved, not guessed |
 
-Every Java edge carries its evidence in its metadata: `resolution` (for example `type-resolved`, `same-class`, `interface-dispatch`, `framework-inherited`, `derived-query`, `url-match`, `naming`), a confidence, and the source line. Calls that could not be tied to a declaration are stored on the calling method and shown by `get_execution_flow`, `find_callees` and `blast_radius`.
+Every Java edge records how it was established (`type-resolved`, `same-class`, `interface-dispatch`, `framework-inherited`, `derived-query`, `url-match`, `naming`), a confidence, and the source line. Calls that could not be tied to a declaration are listed by `get_execution_flow`, `find_callees` and `blast_radius` instead of being dropped.
 
-**Call-graph coverage:** Go currently has type-checked caller/callee and execution-flow analysis. TypeScript/JavaScript, Python, Java, C#, and Rust currently provide symbol extraction and search; do not interpret empty caller results in those languages as proof that no callers exist.
+## How it runs
 
----
-
-## 📥 Installation
-
-### Windows (PowerShell)
-```powershell
-irm https://recscse.github.io/codive/install.ps1 | iex; codive setup
-```
-
-### macOS / Linux (bash/curl)
-```bash
-curl -fsSL https://recscse.github.io/codive/install.sh | bash && codive setup
-```
-
-### Windows (Command Prompt / CMD via curl)
-```cmd
-curl -fsSL https://recscse.github.io/codive/install.cmd -o install.cmd && install.cmd && del install.cmd
-```
-
-### Via Go
-```bash
-go install github.com/recscse/codive@latest
-```
-
-### Upgrading
-```bash
-codive upgrade
-```
-Restart your AI clients afterwards so they use the new version. A running shared daemon of an older version is replaced automatically by the next client that connects.
-
----
-
-## ⚡ Quickstart
-
-### 1. Initialize Index
-Navigate to a repository directory and run:
-```bash
-cd /path/to/project
-codive init
-```
-
-For safety, `codive init`, `update`, and MCP workspace selection refuse to index a filesystem root or your home directory by default. If you intentionally need to index one of those broad locations, set `CODIVE_ALLOW_BROAD_ROOT=1` for that process.
-Example output (numbers vary):
-```text
-Indexing Codebase [████████████████████████████] 100% (171/171 files in 0.11s | 1,533 files/s) - Symbols & AST extracted
-
-● codive — Repository Index Initialization
-────────────────────────────────────────────────────────────
-  Indexed Files:     171 files (708.88 KB)
-  AST Symbols:       720 symbols
-  Language:          Java
-  Database Path:     C:\work\project\.codive\index.db
-  Latency:           1.120s
-────────────────────────────────────────────────────────────
-✔ Repository successfully indexed into local SQLite (WAL mode)!
-```
-
-### 2. Auto-Connect AI Assistants
-```bash
-codive setup
-```
-`codive setup` registers the MCP server with every AI client it detects on your machine. It doesn't configure clients you don't have installed.
-
-| Client | Where codive is registered |
-| :--- | :--- |
-| **Claude Code** | `.mcp.json` in the project |
-| **Cursor** | `.cursor/mcp.json` in the project |
-| **VS Code (Copilot agent mode)** | `.vscode/mcp.json` in the project |
-| **Claude Desktop** | `claude_desktop_config.json` |
-| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` |
-| **Gemini CLI** | `~/.gemini/settings.json` |
-| **Google Antigravity** | `~/.gemini/config/mcp_config.json` |
-| **Cline / Roo Code** | their `cline_mcp_settings.json` |
-| **Codex CLI** | `~/.codex/config.toml` |
-
-It edits only codive's own entry, so your other MCP servers, their `env` settings, and every other setting are left exactly as they were. Before first changing an existing file, it saves the original next to it as `*.codive-backup`. If a config file contains comments, setup leaves it alone and prints the entry for you to add by hand. Continue is not edited automatically.
-
-It also adds a short "how to use codive" section to your agent instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules/codive.mdc`, …), inside `<!-- codive:start -->` / `<!-- codive:end -->` markers. Your own instructions in those files are not touched.
-
-When run inside a Git repository, `codive setup` also installs a local `commit-msg` hook that validates Conventional Commit subjects, alongside the existing background re-index hooks. GitHub Actions independently validates PR titles and commit subjects, so repository enforcement does not rely only on local hooks.
-
-```bash
-codive setup --dry-run   # show MCP, agent-rule and Git-hook changes without writing
-codive setup --undo      # remove only what setup added
-```
-
-### 3. Check that it works
-Restart your AI client, then:
-```bash
-codive doctor            # index, extractor version, nested indexes, sync failures, client registration
-codive daemon status     # the shared process and the repositories it has open
-```
-The first time a client opens a repository, codive builds its index in the background. A tool call made before it finishes says so and can be repeated; on a large repository this takes minutes.
-
----
-
-## 🛠️ The 18 MCP Tools
-
-When running as an MCP server (`codive serve`), your AI coding agent has access to:
-
-| Tool | Parameters | Description |
-| :--- | :--- | :--- |
-| **`pack_feature_context`** | `topic` *(string)*, `workspace_path` *(opt)* | One-shot feature discovery: bundles symbol matches, skeletons, test suites, and stored decisions matching a topic. |
-| **`get_file_skeleton`** | `path` *(string)*, `workspace_path` *(opt)* | Returns a structural outline with `// L45–L92` line ranges and `{ ... }` in place of function bodies. |
-| **`blast_radius`** | `symbol` *(string)*, `workspace_path` *(opt)* | Uses the Go call graph to trace upstream callers, affected files, and tests. Other languages do not yet have equivalent call-edge coverage. |
-| **`find_symbol`** | `query` *(string)*, `workspace_path` *(opt)* | Returns exact declaration file, line number, signature, and symbol kind. |
-| **`find_callers`** | `symbol` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds callers using the Go type-checked call graph; not complete for other languages. |
-| **`find_callees`** | `symbol` *(string)*, `workspace_path` *(opt)* | Finds callees using the Go type-checked call graph; not complete for other languages. |
-| **`find_references`** | `symbol` *(string)*, `limit` *(opt)*, `workspace_path` *(opt)* | Finds references and usages across the entire codebase. |
-| **`find_tests_for`** | `target` *(string)*, `workspace_path` *(opt)* | Resolves the corresponding unit test suite (`*_test.go`, `test_*.py`, `*.spec.ts`). |
-| **`get_repo_map`** | `workspace_path`, `max_depth`, `directory_filter`, `include_symbols`, `token_budget` *(all opt)* | Emits a token-budgeted structural architecture map with declared symbols. |
-| **`get_git_changes`** | `workspace_path` *(opt)* | Summarizes uncommitted git diffs mapped to the functions that enclose each change. |
-| **`search_code`** | `query` *(string; wrap in double quotes for an exact phrase)*, `limit` *(opt)*, `max_lines_per_file` *(opt)*, `workspace_path` *(opt)* | Full-text search across all indexed files. Lists every matching line with its line number, grouped by file. |
-| **`read_symbol`** | `symbol` *(string: `Name`, `Type.Method`, or `path:Name`)*, `path` *(opt)*, `limit` *(opt)* | Returns just one definition — doc comment, signature, and full body — instead of the whole file. |
-| **`read_file_context`** | `path` *(string)*, `start_line`/`end_line` *(opt)*, `workspace_path` *(opt)* | Reads a file (up to 1,000 lines per call) plus its declared symbol outline, with automatic line-drift verification. |
-| **`save_decision`** | `topic` *(string)*, `summary` *(string)*, `workspace_path` *(opt)* | Stores persistent architectural invariants and decisions in SQLite. |
-| **`get_decisions`** | `topic` *(opt)*, `workspace_path` *(opt)* | Retrieves architectural memory and past decisions matching a topic. |
-| **`get_codebase_graph`** | `limit` *(opt)*, `workspace_path` *(opt)* | Returns a bounded snapshot of the indexed code graph. |
-| **`get_execution_flow`** | `node_id` *(string: a node ID, an endpoint such as `GET /api/orders/{id}` or `GET /api/orders/42`, or a symbol such as `OrderController.getOrder`)*, `depth` *(opt)*, `format` *(opt: `json` or `text`)*, `workspace_path` *(opt)* | Traverses the call flow from a node in the code graph, with the evidence for each hop, related tests, and the calls on the path that could not be resolved. |
-| **`get_relationships`** | `relation` *(implementations, subclasses, supertypes, dependencies, dependents, endpoints, components, entities, config, tests)*, `symbol` *(opt for listings)*, `format` *(opt)*, `workspace_path` *(opt)* | Structural graph queries: implementations and subclasses, injected dependencies and their dependents, endpoints with handlers and security rules, Spring components, JPA entities, configuration keys and linked tests, each with how it was established. |
-| **`get_execution_flow`** | `node_id`, `depth` *(opt)*, `workspace_path` *(opt)* | Traces a bounded execution path from a graph node. |
-
----
-
-## 💻 CLI Command Reference
-
-```bash
-# Repository Indexing & Health
-codive init [path]           # Initialize repository with parallel workers & live progress bar
-codive update [path]         # Incrementally synchronize modified files
-codive reindex [path]        # Clean wipe and rebuild index from scratch
-codive watch [path]          # Live file watcher auto-syncing changes in real-time
-
-# Code Navigation & Analysis
-codive search "<query>"      # Instant full-text search
-codive symbol <name>         # Find symbol declarations
-codive refs <name>           # Find call sites & usages
-codive blast <name>          # Analyze PR blast radius impact
-codive pack <feature>        # Output token-optimized context pack for LLMs
-codive map [path] [--web]    # Structural hierarchy map or interactive web visualization
-codive diff [path]           # AST-aware summary of uncommitted git changes
-
-# Setup & Configuration
-codive setup [path]          # Auto-configure MCP for installed AI agents
-codive install-hooks [path]  # Install Conventional Commit + Git index-sync hooks
-codive init-rules [path]     # Auto-generate AI agent architecture rules files
-
-# Diagnostics & Info
-codive status [path]         # Display file counts, language breakdown, and index health
-codive doctor [path]         # Check the index, the daemon, git, and client configurations
-codive stats [path]          # Queries served and measured token counts
-codive decisions [topic]     # View recorded architectural invariants & decisions
-codive logs [path]           # Tail recent log entries
-codive clean [path]          # Show disk used by indexes, or delete one project's index
-codive config [set KEY VAL]  # Show or change this project's settings
-codive bench [path]          # Measure intent search on the repo's own git history
-codive ranker [history|reset] # What intent ranking has learned; learn from history; forget it
-
-# Runtime
-codive web [path] [--port N] # Launch the local code explorer
-codive serve [path]          # MCP server for an AI client (forwards to the shared daemon)
-codive daemon [start|stop|status]  # The shared background process behind serve
-codive upgrade               # Self-update codive binary to latest release
-codive version               # Show version and build info
-codive about                 # Project background, author, and license
-```
-
----
-
-## 🔁 One Shared Process for All Your AI Clients
-
-Every AI client starts its own MCP server. Instead of a dozen processes syncing and writing the same index, `codive serve` is a thin forwarder to **one** background daemon per user:
-
-- The first `codive serve` starts the daemon (detached, listening on loopback only, guarded by a random token). Every other client reuses it, so each index has exactly one writer.
-- The workspace is the nearest existing index above the folder the client started in, otherwise the root of the git repository, otherwise the folder itself. One repository gets one index, wherever the client was launched.
-- A repository stays open while clients use it and for 5 minutes after; the daemon exits after 10 minutes with no clients.
-- After an upgrade, the next client replaces the old daemon. If the daemon dies, the forwarder reconnects and replays the client's handshake; only requests in flight get an error.
-- The first reply never waits for indexing: a tool call that arrives while a repository's first index is being built says so instead of hanging.
+- **One index per repository**, in `.codive/index.db` (SQLite in WAL mode). The index is the nearest existing one above the folder the client started in, otherwise the root of the git repository. `.codive/` ignores itself in git.
+- **One background process for all your clients.** Each client starts `codive serve`, a small process that forwards to one shared daemon per user (loopback only, guarded by a random token), so every index has exactly one writer. A repository stays open while clients use it and for 5 minutes after; the daemon exits after 10 minutes with no clients. Set `CODIVE_STANDALONE=1` to serve from each client's own process instead.
+- **Stays current.** Edits are picked up by a background sync, so a slow sync never blocks a tool call. The code graph is rebuilt in the background after changes; until it is ready, graph tools answer from the previous graph or from text search and say the answer is partial.
+- **Answers say what they could not see.** A miss names what was searched; a capped list says more exist.
 
 ```bash
 codive daemon status   # what is running and which repositories are open
-codive daemon stop     # stop it (it starts again by itself with the next client)
+codive daemon stop     # stop it (it starts again with the next client)
 ```
-Set `CODIVE_STANDALONE=1` to serve from each client's own process instead. The daemon logs to `codive/daemon.log` in your user cache folder (`%LOCALAPPDATA%` on Windows).
+The daemon logs to `codive/daemon.log` in your user cache folder (`%LOCALAPPDATA%` on Windows).
 
----
+## Privacy and what is indexed
 
-## 🔒 What Is Indexed, and Safety Defaults
-
-- **SQLite settings**: WAL mode, `synchronous = NORMAL`, and a 10 s `busy_timeout`. Index writes are batched in one transaction per sync, and syncs run in the background so a slow one never blocks a tool call.
-- **Respects your ignores**: `.gitignore` files are honored, `.codiveignore` adds your own patterns, and these are always skipped: `.git`, `node_modules`, `vendor`, `target`, `build`, `dist`, `bin`, `obj`, `.venv`, `.gradle`, `.mvn`, `.idea`, `.vscode`, `coverage`, `.next`, `.nuxt`, caches, binary files, and files over 5 MB.
+- **Local only.** The index stays on your machine and codive sends no telemetry. When a tool returns source code to your AI client, the client may send it to its model provider, as it would any file it reads.
+- **Respects your ignores.** `.gitignore` is honored, `.codiveignore` adds your own patterns, and these are always skipped: `.git`, `node_modules`, `vendor`, `target`, `build`, `dist`, `bin`, `obj`, `.venv`, `.gradle`, `.mvn`, `.idea`, `.vscode`, `coverage`, `.next`, `.nuxt`, caches, binary files and files over 5 MB.
 - **Credentials are never indexed**: `.env` (but not `.env.example`), `*.pem`, `*.key`, `*.p12`, `*.jks`, `*.tfstate`, `id_rsa` and similar. The file-reading tools refuse them too.
-- **`.codive/` ignores itself in git**, so the index never shows up as untracked files.
+- **No accidental giant indexes.** codive refuses to index a filesystem root or your home directory unless `CODIVE_ALLOW_BROAD_ROOT=1` is set.
 
-### Large repositories
-The first index of a big repository takes minutes, and its size follows the repository's size: generated folders and large text or JSON files are the usual cause of a multi-gigabyte index. List them in `.codiveignore` and run `codive reindex`. `codive doctor` warns about an index over 1 GB and about a second index nested inside the repository, and `codive clean` shows what each project's index costs.
+**Large repositories.** The first index takes minutes, and the index grows with the repository: generated folders and large text or JSON files are the usual cause of a multi-gigabyte index. List them in `.codiveignore` and run `codive reindex`. `codive doctor` warns about an index over 1 GB or a second index nested inside a repository, and `codive clean` shows what each project's index costs.
 
----
+## What setup changes
 
-## ⚠️ Known Limits
+| Client | Where codive is registered |
+| :--- | :--- |
+| Claude Code | `.mcp.json` in the project |
+| Cursor | `.cursor/mcp.json` in the project |
+| VS Code (Copilot agent mode) | `.vscode/mcp.json` in the project |
+| Claude Desktop | `claude_desktop_config.json` |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` |
+| Gemini CLI | `~/.gemini/settings.json` |
+| Google Antigravity | `~/.gemini/config/mcp_config.json` |
+| Cline / Roo Code | their `cline_mcp_settings.json` |
+| Codex CLI | `~/.codex/config.toml` |
 
-- **Pattern-based extraction.** Apart from Go, symbols are found by line patterns, not a full parser. Unusual formatting can still be missed, so if `find_symbol` finds nothing for a symbol you know exists, confirm with `grep` before concluding it isn't there.
-- **Lookups are by name.** `find_callers` and `find_references` match names, so unrelated symbols that share a name can appear together. Caller accuracy was checked against `gopls` for Go only ([the method](https://recscse.github.io/codive/blog/checking-codive-against-gopls.html)); other languages have not been measured.
-- **No extractor, no symbols.** Languages not listed under *Supported Languages* are searchable as text only.
-- **Java is not compiled.** Call resolution uses declared types, not `javac`: lambda parameters and inferred generic results are left unresolved (and listed), and runtime dispatch among several implementations is reported, not decided. It has been checked against a fixture Spring Boot project (`internal/graph/testdata/springshop`), not measured on large real-world codebases yet.
-- **Agent results are unmeasured.** The benchmarks above compare output size; see `scripts/agentbench` for the planned end-to-end measurement.
-
----
-
-## 🗑️ Uninstalling
+- Only codive's own entry is edited; your other MCP servers and settings stay as they were. The original file is saved next to it as `*.codive-backup` before the first change. A config file with comments is left alone, and the entry is printed for you to add by hand. Continue is not edited automatically.
+- A short "how to use codive" section is added to your agent instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules/codive.mdc`, …) between `<!-- codive:start -->` and `<!-- codive:end -->` markers. Your own instructions are not touched.
+- Inside a git repository, git hooks are installed that re-index in the background after commits, checkouts and merges, plus a `commit-msg` hook that checks Conventional Commit subjects.
 
 ```bash
-codive daemon stop       # stop the shared background process
-codive clean             # list every index codive has made and what each uses
+codive setup --dry-run   # show every change without writing
+codive setup --undo      # remove only what setup added
+```
+
+## Known limits
+
+- **Pattern-based extraction outside Go and Java.** Other languages' symbols are found by line patterns, so unusual formatting can be missed. If `find_symbol` finds nothing for a symbol you know exists, confirm with `grep`.
+- **Lookups are by name.** `find_callers` and `find_references` match names, so unrelated symbols that share a name can appear together. Caller accuracy was checked against `gopls` for Go only ([the method](https://recscse.github.io/codive/blog/checking-codive-against-gopls.html)); other languages have not been measured.
+- **Java is not compiled.** Call resolution uses declared types, not `javac`: lambda parameters and inferred generic results are left unresolved (and listed), and dispatch among several implementations is reported, not decided. It has been checked against the fixture project above, not measured on large real-world codebases.
+- **Agent results are unmeasured.** The figures above compare output size only.
+
+## Command line
+
+The same answers are available from the terminal:
+
+```bash
+# Index
+codive init [path]           # Build the index
+codive update [path]         # Sync changed files
+codive reindex [path]        # Rebuild from scratch
+codive watch [path]          # Keep syncing as files change
+
+# Ask
+codive search "<query>"      # Full-text search
+codive symbol <name>         # Find declarations
+codive refs <name>           # Find usages
+codive blast <name>          # What a change can break
+codive pack <feature>        # Context bundle for a feature
+codive map [path] [--web]    # Repository map, or an interactive view
+codive diff [path]           # Uncommitted changes by function
+codive decisions [topic]     # Stored decisions
+
+# Set up
+codive setup [path]          # Register with your AI clients
+codive install-hooks [path]  # Git hooks only
+codive init-rules [path]     # Agent instruction files only
+codive config [set KEY VAL]  # Show or change this project's settings
+
+# Check
+codive status [path]         # Files, languages, index health
+codive doctor [path]         # Index, daemon, git and client configuration
+codive stats [path]          # Queries served and measured token counts
+codive logs [path]           # Recent log entries
+codive clean [path]          # Disk used by indexes, or delete one
+codive bench [path]          # Measure intent search on the repo's git history
+codive ranker [history|reset] # What intent ranking has learned
+
+# Run
+codive web [path] [--port N] # Local code explorer at http://127.0.0.1:7890
+codive serve [path]          # MCP server for an AI client
+codive daemon [start|stop|status]
+codive upgrade               # Update to the latest release
+codive version
+```
+
+## Uninstall
+
+```bash
+codive setup --undo      # remove codive from your AI clients
+codive daemon stop       # stop the background process
+codive clean             # list every index codive has made
 codive clean <path>      # delete one project's index (your code is not touched)
 ```
-Then remove the binary:
-```bash
-# macOS / Linux
-rm "$(command -v codive)"
-```
-```powershell
-# Windows (PowerShell): remove the binary and its user PATH entry
-Remove-Item "$env:LOCALAPPDATA\codive" -Recurse -Force
-```
-Remove codive's entries from your AI clients with `codive setup --undo` first.
+Then remove the binary: `rm "$(command -v codive)"` on macOS/Linux, or `Remove-Item "$env:LOCALAPPDATA\codive" -Recurse -Force` in PowerShell on Windows.
 
-`.codive/index.db` is per-repository and never leaves your machine, so deleting a repo's `.codive/` folder (or running `codive reindex`) is enough to reclaim disk space without a full uninstall.
+## Documentation and contributing
 
----
+- [Documentation](https://recscse.github.io/codive/docs.html) and [engineering blog](https://recscse.github.io/codive/blog.html)
+- [Issues](https://github.com/recscse/codive/issues) for bugs and feature requests
+- [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and the PR process; [SECURITY.md](SECURITY.md) to report a vulnerability privately
+- [CHANGELOG.md](CHANGELOG.md) for what shipped in each version
 
-## 📚 Documentation, Support & Contributing
-
-- **Full documentation**: [recscse.github.io/codive/docs.html](https://recscse.github.io/codive/docs.html) — installation, complete CLI reference, MCP tool schemas, editor integrations, and architecture internals.
-- **Engineering blog**: [recscse.github.io/codive/blog.html](https://recscse.github.io/codive/blog.html) — deep-dives into the AST index, SQLite WAL concurrency, and the MCP tool internals.
-- **Bug reports & feature requests**: [GitHub Issues](https://github.com/recscse/codive/issues).
-- **Contributing**: see [CONTRIBUTING.md](CONTRIBUTING.md) for the dev setup, how to add a new language AST parser, and the PR process.
-- **Security issues**: see [SECURITY.md](SECURITY.md) for how to report a vulnerability privately.
-- **Release history**: see [CHANGELOG.md](CHANGELOG.md) for what shipped in each version.
-
----
-
-## 📄 License
+## License
 
 MIT © [Brijesh Yadav](https://github.com/recscse)
