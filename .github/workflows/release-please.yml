@@ -147,7 +147,9 @@ jobs:
       - name: Attach assets to Release Please release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${TAG_NAME}" dist/* --clobber
+        # This job has no checkout, so gh can't infer the repository from a
+        # git remote ("not a git repository"); name it.
+        run: gh release upload "${TAG_NAME}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
 
   verify:
     name: Verify published release (${{ matrix.os }})
