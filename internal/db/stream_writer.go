@@ -33,13 +33,13 @@ func BeginIndexReplacement(ctx context.Context, database *sql.DB) (*IndexReplace
 		}
 	}
 	w := &IndexReplaceWriter{tx: tx}
-	if w.files, err = tx.PrepareContext(ctx, `INSERT INTO files (path, language, size_bytes, content_hash, last_modified, last_indexed) VALUES (?, ?, ?, ?, ?, ?);`); err != nil {
+	if w.files, err = tx.PrepareContext(ctx, `INSERT INTO files (path, language, size_bytes, content_hash, last_modified, last_indexed) VALUES (?, ?, ?, ?, ?, ?) RETURNING id;`); err != nil {
 		return rollback(fmt.Errorf("prepare streaming file insert: %w", err))
 	}
 	if w.symbols, err = tx.PrepareContext(ctx, `INSERT INTO symbols (file_path, name, kind, signature, line_number) VALUES (?, ?, ?, ?, ?) ON CONFLICT(file_path, name, kind, line_number) DO UPDATE SET signature = excluded.signature;`); err != nil {
 		w.closeStatements(); return rollback(fmt.Errorf("prepare streaming symbol insert: %w", err))
 	}
-	if w.fileFTS, err = tx.PrepareContext(ctx, "INSERT INTO file_fts (path, content) VALUES (?, ?);"); err != nil {
+	if w.fileFTS, err = tx.PrepareContext(ctx, "INSERT INTO file_fts (rowid, content) VALUES (?, ?);"); err != nil {
 		w.closeStatements(); return rollback(fmt.Errorf("prepare streaming full-text insert: %w", err))
 	}
 	if w.symbolFTS, err = tx.PrepareContext(ctx, `INSERT INTO symbol_fts (file_path, name, kind, line_number, name_terms, doc_terms, body_terms) VALUES (?, ?, ?, ?, ?, ?, ?);`); err != nil {
@@ -52,7 +52,8 @@ func BeginIndexReplacement(ctx context.Context, database *sql.DB) (*IndexReplace
 func (w *IndexReplaceWriter) WriteFile(ctx context.Context, file FileRecord, content string, symbols []SymbolRecord, terms []SymbolTerms) error {
 	if w == nil || w.closed { return fmt.Errorf("streaming index writer is closed") }
 	if err := ctx.Err(); err != nil { return err }
-	if _, err := w.files.ExecContext(ctx, file.Path, file.Language, file.SizeBytes, file.ContentHash, file.LastModified.UTC(), file.LastIndexed.UTC()); err != nil {
+	var fileID int64
+	if err := w.files.QueryRowContext(ctx, file.Path, file.Language, file.SizeBytes, file.ContentHash, file.LastModified.UTC(), file.LastIndexed.UTC()).Scan(&fileID); err != nil {
 		return fmt.Errorf("insert file record: %w", err)
 	}
 	for _, symbol := range symbols {
@@ -61,7 +62,7 @@ func (w *IndexReplaceWriter) WriteFile(ctx context.Context, file FileRecord, con
 			return fmt.Errorf("insert symbol %s: %w", symbol.Name, err)
 		}
 	}
-	if _, err := w.fileFTS.ExecContext(ctx, file.Path, content); err != nil { return fmt.Errorf("insert full-text content: %w", err) }
+	if _, err := w.fileFTS.ExecContext(ctx, fileID, content); err != nil { return fmt.Errorf("insert full-text content: %w", err) }
 	for _, term := range terms {
 		if err := ctx.Err(); err != nil { return err }
 		if _, err := w.symbolFTS.ExecContext(ctx, term.FilePath, term.Name, term.Kind, term.LineNumber, term.NameTerms, term.DocTerms, term.BodyTerms); err != nil {

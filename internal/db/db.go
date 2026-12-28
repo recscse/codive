@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -58,7 +59,84 @@ type RepoStats struct {
 }
 
 // CurrentSchemaVersion is the latest database schema version.
-const CurrentSchemaVersion = 11
+const CurrentSchemaVersion = 12
+
+const maxIndexedReadBytes = 5 * 1024 * 1024
+
+var dbRoots sync.Map // map[*sql.DB]string
+
+// RegisterRoot associates database with its repository root so contentless
+// file_fts lookups can read source text directly from disk instead of storing a
+// duplicate copy inside SQLite.
+func RegisterRoot(database *sql.DB, rootDir string) {
+	if database == nil || strings.TrimSpace(rootDir) == "" {
+		return
+	}
+	if abs, err := filepath.Abs(rootDir); err == nil {
+		rootDir = abs
+	}
+	dbRoots.Store(database, filepath.Clean(rootDir))
+}
+
+// UnregisterRoot removes database from the root directory registry.
+func UnregisterRoot(database *sql.DB) {
+	if database != nil {
+		dbRoots.Delete(database)
+	}
+}
+
+func autoRegisterRoot(database *sql.DB, dbPath string) {
+	if dbPath == ":memory:" {
+		return
+	}
+	dir := filepath.Dir(dbPath)
+	if filepath.Base(dir) == ".codive" {
+		RegisterRoot(database, filepath.Dir(dir))
+	}
+}
+
+func readIndexedFile(database *sql.DB, relPath string) (string, error) {
+	val, ok := dbRoots.Load(database)
+	if !ok {
+		return "", os.ErrNotExist
+	}
+	root := val.(string)
+	if relPath == "" || filepath.IsAbs(relPath) {
+		return "", fmt.Errorf("invalid relative path: %q", relPath)
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(relPath))
+	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes repository root: %q", relPath)
+	}
+	full := filepath.Join(root, cleaned)
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		realRoot = root
+	}
+	realFull, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(realRoot, realFull)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("symlink escapes repository root: %q", relPath)
+	}
+	info, err := os.Stat(realFull)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("path is a directory: %q", relPath)
+	}
+	if info.Size() > maxIndexedReadBytes {
+		return "", fmt.Errorf("file exceeds max read size (%d bytes): %q", maxIndexedReadBytes, relPath)
+	}
+	b, err := os.ReadFile(realFull)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
 
 func sqliteDSN(dbPath string, mode string, busyTimeoutMs int) string {
 	if dbPath == ":memory:" {
@@ -132,6 +210,7 @@ func Open(dbPath string) (*sql.DB, error) {
 	// AnalyzeBlastStored, and CallResolutions without forcing a schema bump.
 	_, _ = database.Exec("CREATE INDEX IF NOT EXISTS idx_gn_label ON graph_nodes(label);")
 	ensureContentGenerationTriggers(database)
+	autoRegisterRoot(database, dbPath)
 
 	return database, nil
 }
@@ -184,6 +263,7 @@ func OpenReadOnly(dbPath string) (*sql.DB, error) {
 	database.SetMaxOpenConns(4)
 	database.SetMaxIdleConns(2)
 	database.SetConnMaxLifetime(10 * time.Minute)
+	autoRegisterRoot(database, dbPath)
 	return database, nil
 }
 
@@ -396,6 +476,40 @@ var Migrations = []Migration{
 		ALTER TABLE graph_edges_new RENAME TO graph_edges;
 		CREATE INDEX IF NOT EXISTS idx_ge_target ON graph_edges(target_id);
 		CREATE INDEX IF NOT EXISTS idx_ge_kind ON graph_edges(kind);
+		`,
+	},
+	{
+		Version:     12,
+		Description: "Give files an explicit INTEGER PRIMARY KEY and convert file_fts to contentless FTS5 (content='', contentless_delete=1) to drop duplicate file_fts_content",
+		SQL: `
+		CREATE TABLE files_new (
+			id INTEGER PRIMARY KEY,
+			path TEXT NOT NULL UNIQUE,
+			language TEXT NOT NULL,
+			size_bytes INTEGER NOT NULL,
+			content_hash TEXT NOT NULL,
+			last_modified TIMESTAMP NOT NULL,
+			last_indexed TIMESTAMP NOT NULL
+		);
+		INSERT INTO files_new (id, path, language, size_bytes, content_hash, last_modified, last_indexed)
+		SELECT rowid, path, language, size_bytes, content_hash, last_modified, last_indexed
+		FROM files;
+		DROP TABLE files;
+		ALTER TABLE files_new RENAME TO files;
+		CREATE INDEX IF NOT EXISTS idx_files_language ON files(language);
+
+		CREATE VIRTUAL TABLE file_fts_new USING fts5(
+			content,
+			content='',
+			contentless_delete=1,
+			tokenize = 'porter unicode61'
+		);
+		INSERT INTO file_fts_new (rowid, content)
+		SELECT f.id, old.content
+		FROM file_fts old
+		JOIN files f ON f.path = old.path;
+		DROP TABLE file_fts;
+		ALTER TABLE file_fts_new RENAME TO file_fts;
 		`,
 	},
 }
@@ -664,7 +778,6 @@ func GetFile(ctx context.Context, database *sql.DB, path string) (FileRecord, bo
 // that table's path column lets a file's rows be found directly and deleted
 // by rowid.
 const (
-	fileFTSRowsByPath   = "SELECT id FROM file_fts_content WHERE c0"
 	symbolFTSRowsByPath = "SELECT id FROM symbol_fts_content WHERE c0"
 )
 
@@ -673,13 +786,10 @@ type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// ensureFTSPathIndexes creates the path indexes described above. Every index
-// writer calls it first: once the indexes exist it does nothing, and on an
-// index built by an older version the first write builds them, off the
-// startup path where a large database would delay the MCP handshake. Errors
-// are ignored: the lookups work without the indexes, only slower.
+// ensureFTSPathIndexes creates the path index on symbol_fts_content so
+// incremental updates delete a file's symbol terms by rowid instead of scanning
+// the virtual table. file_fts is contentless and keyed directly by files.id.
 func ensureFTSPathIndexes(ctx context.Context, e execer) {
-	_, _ = e.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_file_fts_path ON file_fts_content(c0);")
 	_, _ = e.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_symbol_fts_path ON symbol_fts_content(c0);")
 }
 
@@ -748,7 +858,7 @@ func ApplyIndexChanges(ctx context.Context, database *sql.DB, c IndexChanges) er
 			if err := exec("DELETE FROM symbols WHERE file_path IN ("+placeholders+");", args...); err != nil {
 				return fmt.Errorf("failed to batch delete symbols: %w", err)
 			}
-			if err := exec("DELETE FROM file_fts WHERE rowid IN ("+fileFTSRowsByPath+" IN ("+placeholders+"));", args...); err != nil {
+			if err := exec("DELETE FROM file_fts WHERE rowid IN (SELECT id FROM files WHERE path IN ("+placeholders+"));", args...); err != nil {
 				return fmt.Errorf("failed to batch delete fts: %w", err)
 			}
 			if err := exec("DELETE FROM symbol_fts WHERE rowid IN ("+symbolFTSRowsByPath+" IN ("+placeholders+"));", args...); err != nil {
@@ -836,36 +946,14 @@ func ApplyIndexChanges(ctx context.Context, database *sql.DB, c IndexChanges) er
 	}
 
 	if len(c.FTS) > 0 {
-		type ftsItem struct {
-			path    string
-			content string
+		insStmt, err := tx.PrepareContext(ctx, "INSERT INTO file_fts (rowid, content) SELECT id, ? FROM files WHERE path = ?;")
+		if err != nil {
+			return fmt.Errorf("failed to prepare fts insert: %w", err)
 		}
-		items := make([]ftsItem, 0, len(c.FTS))
+		defer insStmt.Close()
 		for p, content := range c.FTS {
-			items = append(items, ftsItem{path: p, content: content})
-		}
-		const batchSize = 100
-		for i := 0; i < len(items); i += batchSize {
-			end := i + batchSize
-			if end > len(items) {
-				end = len(items)
-			}
-			batch := items[i:end]
-
-			var query strings.Builder
-			query.WriteString("INSERT INTO file_fts (path, content) VALUES ")
-			args := make([]any, 0, len(batch)*2)
-			for j, item := range batch {
-				if j > 0 {
-					query.WriteString(",")
-				}
-				query.WriteString("(?, ?)")
-				args = append(args, item.path, item.content)
-			}
-			query.WriteString(";")
-
-			if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
-				return fmt.Errorf("failed to batch insert fts: %w", err)
+			if _, err := insStmt.ExecContext(ctx, content, p); err != nil {
+				return fmt.Errorf("failed to insert fts for %s: %w", p, err)
 			}
 		}
 	}
@@ -900,7 +988,7 @@ func ApplyIndexChanges(ctx context.Context, database *sql.DB, c IndexChanges) er
 	return tx.Commit()
 }
 
-// DeleteFiles removes records for the specified file paths and their associated symbols.
+// DeleteFiles removes records for the specified file paths and their associated symbols and FTS rows.
 func DeleteFiles(ctx context.Context, database *sql.DB, paths []string) error {
 	if len(paths) == 0 {
 		return nil
@@ -911,6 +999,12 @@ func DeleteFiles(ctx context.Context, database *sql.DB, paths []string) error {
 		return fmt.Errorf("failed to begin delete transaction: %w", err)
 	}
 	defer tx.Rollback()
+
+	stmtFTS, err := tx.PrepareContext(ctx, "DELETE FROM file_fts WHERE rowid IN (SELECT id FROM files WHERE path = ?);")
+	if err != nil {
+		return fmt.Errorf("failed to prepare delete fts statement: %w", err)
+	}
+	defer stmtFTS.Close()
 
 	stmtFiles, err := tx.PrepareContext(ctx, "DELETE FROM files WHERE path = ?;")
 	if err != nil {
@@ -925,6 +1019,9 @@ func DeleteFiles(ctx context.Context, database *sql.DB, paths []string) error {
 	defer stmtSymbols.Close()
 
 	for _, p := range paths {
+		if _, err := stmtFTS.ExecContext(ctx, p); err != nil {
+			return fmt.Errorf("failed to delete fts for %s: %w", p, err)
+		}
 		if _, err := stmtSymbols.ExecContext(ctx, p); err != nil {
 			return fmt.Errorf("failed to delete symbols for %s: %w", p, err)
 		}
@@ -1137,23 +1234,43 @@ func SaveFTS(ctx context.Context, database *sql.DB, files map[string]string) err
 	defer tx.Rollback()
 
 	ensureFTSPathIndexes(ctx, tx)
-	delStmt, err := tx.PrepareContext(ctx, "DELETE FROM file_fts WHERE rowid IN ("+fileFTSRowsByPath+" = ?);")
+	stubFileStmt, err := tx.PrepareContext(ctx, `INSERT INTO files (path, language, size_bytes, content_hash, last_modified, last_indexed) VALUES (?, '', ?, '', ?, ?) ON CONFLICT(path) DO NOTHING;`)
+	if err != nil {
+		return fmt.Errorf("failed to prepare stub file insert: %w", err)
+	}
+	defer stubFileStmt.Close()
+
+	idStmt, err := tx.PrepareContext(ctx, "SELECT id FROM files WHERE path = ?;")
+	if err != nil {
+		return fmt.Errorf("failed to prepare file id lookup: %w", err)
+	}
+	defer idStmt.Close()
+
+	delStmt, err := tx.PrepareContext(ctx, "DELETE FROM file_fts WHERE rowid = ?;")
 	if err != nil {
 		return fmt.Errorf("failed to prepare fts delete statement: %w", err)
 	}
 	defer delStmt.Close()
 
-	insStmt, err := tx.PrepareContext(ctx, "INSERT INTO file_fts (path, content) VALUES (?, ?);")
+	insStmt, err := tx.PrepareContext(ctx, "INSERT INTO file_fts (rowid, content) VALUES (?, ?);")
 	if err != nil {
 		return fmt.Errorf("failed to prepare fts insert statement: %w", err)
 	}
 	defer insStmt.Close()
 
+	now := time.Now().UTC()
 	for path, content := range files {
-		if _, err := delStmt.ExecContext(ctx, path); err != nil {
+		if _, err := stubFileStmt.ExecContext(ctx, path, int64(len(content)), now, now); err != nil {
+			return fmt.Errorf("failed to ensure file record for %s: %w", path, err)
+		}
+		var fileID int64
+		if err := idStmt.QueryRowContext(ctx, path).Scan(&fileID); err != nil {
+			return fmt.Errorf("failed to lookup file id for %s: %w", path, err)
+		}
+		if _, err := delStmt.ExecContext(ctx, fileID); err != nil {
 			return fmt.Errorf("failed to clean fts for %s: %w", path, err)
 		}
-		if _, err := insStmt.ExecContext(ctx, path, content); err != nil {
+		if _, err := insStmt.ExecContext(ctx, fileID, content); err != nil {
 			return fmt.Errorf("failed to insert fts for %s: %w", path, err)
 		}
 	}
@@ -1173,8 +1290,7 @@ func DeleteFTSForFiles(ctx context.Context, database *sql.DB, paths []string) er
 	}
 	defer tx.Rollback()
 
-	ensureFTSPathIndexes(ctx, tx)
-	stmt, err := tx.PrepareContext(ctx, "DELETE FROM file_fts WHERE rowid IN ("+fileFTSRowsByPath+" = ?);")
+	stmt, err := tx.PrepareContext(ctx, "DELETE FROM file_fts WHERE rowid IN (SELECT id FROM files WHERE path = ?);")
 	if err != nil {
 		return fmt.Errorf("failed to prepare fts delete statement: %w", err)
 	}
@@ -1199,8 +1315,9 @@ func SearchFTS(ctx context.Context, database *sql.DB, query string, limit int) (
 	ftsQuery := formatFTSQuery(query)
 
 	rows, err := database.QueryContext(ctx, `
-		SELECT path, snippet(file_fts, 1, '>>>', '<<<', '...', 15), rank
+		SELECT f.path, rank
 		FROM file_fts
+		JOIN files f ON f.id = file_fts.rowid
 		WHERE file_fts MATCH ?
 		ORDER BY rank ASC
 		LIMIT ?;
@@ -1213,13 +1330,19 @@ func SearchFTS(ctx context.Context, database *sql.DB, query string, limit int) (
 	var results []SearchResult
 	for rows.Next() {
 		var res SearchResult
-		if err := rows.Scan(&res.Path, &res.Snippet, &res.Rank); err != nil {
+		if err := rows.Scan(&res.Path, &res.Rank); err != nil {
 			return nil, fmt.Errorf("failed to scan fts result: %w", err)
 		}
 		results = append(results, res)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+
+	for i := range results {
+		if content, err := readIndexedFile(database, results[i].Path); err == nil {
+			results[i].Snippet = buildDiskSnippet(content, query)
+		}
 	}
 
 	// Apply Symbol-Boost in a single batched query instead of one query per result.
@@ -1362,14 +1485,56 @@ func formatFTSQuery(raw string) string {
 	return strings.Join(escapedTerms, " ")
 }
 
-// GetFileContent retrieves the indexed text content of a file from FTS.
+// buildDiskSnippet extracts a short matching excerpt around the first query
+// term found in content, highlighting hits with >>>...<<< like FTS5 snippet().
+func buildDiskSnippet(content, query string) string {
+	terms := strings.Fields(strings.TrimSpace(query))
+	if len(terms) == 0 || content == "" {
+		return ""
+	}
+	lowerContent := strings.ToLower(content)
+	bestIdx := -1
+	bestTerm := ""
+	for _, raw := range terms {
+		t := strings.Trim(raw, `"'()[]{},;:.`)
+		if t == "" {
+			continue
+		}
+		if idx := strings.Index(lowerContent, strings.ToLower(t)); idx >= 0 && (bestIdx < 0 || idx < bestIdx) {
+			bestIdx = idx
+			bestTerm = t
+		}
+	}
+	if bestIdx < 0 {
+		line := content
+		if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+			line = line[:nl]
+		}
+		return clipAround(strings.TrimSpace(line), "", maxSnippetChars)
+	}
+	start := strings.LastIndexByte(content[:bestIdx], '\n') + 1
+	end := strings.IndexByte(content[bestIdx:], '\n')
+	if end < 0 {
+		end = len(content)
+	} else {
+		end = bestIdx + end
+	}
+	line := strings.TrimSpace(strings.TrimRight(content[start:end], "\r"))
+	excerpt := clipAround(line, bestTerm, maxSnippetChars)
+	if idx := strings.Index(strings.ToLower(excerpt), strings.ToLower(bestTerm)); idx >= 0 {
+		return excerpt[:idx] + ">>>" + excerpt[idx:idx+len(bestTerm)] + "<<<" + excerpt[idx+len(bestTerm):]
+	}
+	return excerpt
+}
+
+// GetFileContent retrieves the text content of an indexed file from disk.
+// It verifies the path is still in the index so deleted files return sql.ErrNoRows.
 func GetFileContent(ctx context.Context, database *sql.DB, path string) (string, error) {
-	var content string
-	row := database.QueryRowContext(ctx, "SELECT content FROM file_fts WHERE rowid = ("+fileFTSRowsByPath+" = ? LIMIT 1);", path)
-	if err := row.Scan(&content); err != nil {
+	var exists int
+	if err := database.QueryRowContext(ctx, "SELECT 1 FROM files WHERE path = ? LIMIT 1;", path).Scan(&exists); err != nil {
 		return "", err
 	}
-	return content, nil
+	return readIndexedFile(database, path)
 }
 
 // ReferenceResult represents a reference or call-site of a symbol in the codebase.
@@ -1450,21 +1615,19 @@ func FindReferencesPage(ctx context.Context, database *sql.DB, symbol string, li
 	})
 }
 
-// scanReferences streams files whose full-text index matches symbol and
-// collects lines accepted by keep, stopping as soon as limit+1 lines are
-// found (the extra one only sets More). Each candidate file's content comes
-// back with the match in a single query: the previous implementation built
-// an FTS snippet for every candidate, ran a symbol-boost query per candidate,
-// and re-fetched each file's content, which could take minutes on common
-// identifiers in large repositories. The FTS match (tokenized, stemmed) only
-// narrows candidates; keep decides what actually counts on each line.
+// scanReferences streams candidate paths from contentless file_fts, reads each
+// file from disk, and collects lines accepted by keep, stopping as soon as
+// limit+1 lines are found (the extra one only sets More). The FTS match
+// (tokenized, stemmed) only narrows candidates; keep decides what actually
+// counts on each line.
 func scanReferences(ctx context.Context, database *sql.DB, symbol string, limit int, keep func(path string, lineNo int, line string) bool) (*ReferencePage, error) {
 	if strings.TrimSpace(symbol) == "" {
 		return &ReferencePage{}, nil
 	}
 	rows, err := database.QueryContext(ctx, `
-		SELECT path, content
+		SELECT f.path
 		FROM file_fts
+		JOIN files f ON f.id = file_fts.rowid
 		WHERE file_fts MATCH ?
 		ORDER BY rank;
 	`, formatFTSQuery(symbol))
@@ -1473,11 +1636,24 @@ func scanReferences(ctx context.Context, database *sql.DB, symbol string, limit 
 	}
 	defer rows.Close()
 
-	page := &ReferencePage{}
+	var paths []string
 	for rows.Next() {
-		var path, content string
-		if err := rows.Scan(&path, &content); err != nil {
+		var path string
+		if err := rows.Scan(&path); err != nil {
 			return nil, fmt.Errorf("failed to read reference candidate: %w", err)
+		}
+		paths = append(paths, path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+
+	page := &ReferencePage{}
+	for _, path := range paths {
+		content, err := readIndexedFile(database, path)
+		if err != nil {
+			continue
 		}
 		// Cheap pre-check before splitting the file into lines.
 		if !strings.Contains(content, symbol) {
@@ -1750,7 +1926,10 @@ func IsTestSymbol(s SymbolRecord) bool {
 // name as a word, skipping those in skip, at most maxTestMentions of them.
 func testFilesMentioning(ctx context.Context, database *sql.DB, name string, skip map[string]bool) ([]string, bool) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT path FROM file_fts WHERE file_fts MATCH ?;
+		SELECT f.path
+		FROM file_fts
+		JOIN files f ON f.id = file_fts.rowid
+		WHERE file_fts MATCH ?;
 	`, `"`+strings.ReplaceAll(name, `"`, `""`)+`"`)
 	if err != nil {
 		return nil, false

@@ -191,7 +191,7 @@ func runBenchmark(fileCount, fileBytes, searchRuns int) (benchmarkResult, error)
 	for i := 0; i < searchRuns; i++ {
 		start := time.Now()
 		var count int
-		err := database.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT path FROM file_fts WHERE file_fts MATCH ? LIMIT 20)", "codivebenchmark").Scan(&count)
+		err := database.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT f.path FROM file_fts JOIN files f ON f.id = file_fts.rowid WHERE file_fts MATCH ? LIMIT 20)", "codivebenchmark").Scan(&count)
 		if err != nil {
 			return row, fmt.Errorf("FTS search: %w", err)
 		}

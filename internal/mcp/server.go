@@ -245,6 +245,7 @@ func (p *DBPool) CloseAll() {
 	}
 	p.mu.Unlock()
 	for _, c := range conns {
+		db.UnregisterRoot(c)
 		_ = c.Close()
 	}
 }

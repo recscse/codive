@@ -402,21 +402,34 @@ type keywordBaseline struct {
 }
 
 func newKeywordBaseline(ctx context.Context, database *sql.DB) (*keywordBaseline, error) {
-	rows, err := database.QueryContext(ctx, "SELECT path, content FROM file_fts;")
+	rows, err := database.QueryContext(ctx, "SELECT path FROM files;")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	kb := &keywordBaseline{}
+	var paths []string
 	for rows.Next() {
-		var p, c string
-		if err := rows.Scan(&p, &c); err != nil {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			rows.Close()
 			return nil, err
+		}
+		paths = append(paths, p)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	kb := &keywordBaseline{}
+	for _, p := range paths {
+		c, err := db.GetFileContent(ctx, database, p)
+		if err != nil {
+			continue
 		}
 		kb.paths = append(kb.paths, p)
 		kb.contents = append(kb.contents, strings.ToLower(c))
 	}
-	return kb, rows.Err()
+	return kb, nil
 }
 
 // rank returns the 1-based rank of the first file in want, or 0 if no file
