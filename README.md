@@ -9,6 +9,10 @@
 
 ## What it looks like
 
+![codive demo: blast radius, execution flow, and MCP setup on a Spring Boot service](assets/codive-demo.gif)
+
+Watch the [HD MP4 demo (`assets/codive-demo.mp4`)](assets/codive-demo.mp4) — real, unedited output on [`springshop`](internal/graph/testdata/springshop) and `codive setup --dry-run`.
+
 Before changing `OrderServiceImpl.placeOrder` in a Spring Boot service, the agent asks what the change can break:
 
 ```text
@@ -187,6 +191,13 @@ codive setup --undo      # remove only what setup added
 - **Lookups are by name.** `find_callers` and `find_references` match names, so unrelated symbols that share a name can appear together. Caller accuracy was checked against `gopls` for Go only ([the method](https://recscse.github.io/codive/blog/checking-codive-against-gopls.html)); other languages have not been measured.
 - **Java is not compiled.** Call resolution uses declared types, not `javac`: lambda parameters and inferred generic results are left unresolved (and listed), and dispatch among several implementations is reported, not decided. It has been checked against the fixture project above, not measured on large real-world codebases.
 - **Agent results are unmeasured.** The figures above compare output size only.
+
+## Roadmap
+
+- **Compiler-grade graphs beyond Go & Java:** measure Java/Spring Boot recall and precision against compiler/LSP ground truth on real repositories, then add type-backed resolution for TypeScript (type checker / LSP or SCIP bridge) and Python (pyright / SCIP) instead of name-only opt-in graphs.
+- **End-to-end agent benchmarks:** run [`scripts/agentbench`](scripts/agentbench/README.md) to measure task accuracy, wrong edits avoided, turns, wall-clock time, and cached token cost.
+- **Incremental graph updates:** replace generation-gated full graph rebuilds with package-scoped updates for large monorepos.
+- **Smaller `index.db`:** schema v11 compacts `graph_edges` with `WITHOUT ROWID`; next is external-content `file_fts` backed by disk reads to eliminate duplicate source text (`file_fts_content`, ~32% of DB size in this repo).
 
 ## Command line
 
