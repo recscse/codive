@@ -361,11 +361,13 @@ func NodeNeighborhood(ctx context.Context, database *sql.DB, id string) (*GraphS
 	}
 
 	erows, err := database.QueryContext(ctx, `
-		SELECT id, source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
+		SELECT 0 AS id, source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
 		FROM (
-			SELECT * FROM graph_edges WHERE source_id = ?
+			SELECT source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
+			FROM graph_edges WHERE source_id = ?
 			UNION
-			SELECT * FROM graph_edges WHERE target_id = ?
+			SELECT source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
+			FROM graph_edges WHERE target_id = ?
 		)
 		ORDER BY confidence DESC LIMIT ?;`, id, id, maxNeighborhoodEdges+1)
 	if err != nil {

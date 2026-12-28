@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -33,7 +34,11 @@ func TestFindFilesEscapesLikeWildcards(t *testing.T) {
 }
 
 func TestOpenHandlesSpecialURIPathCharacters(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "repo#1?test")
+	name := "repo#1?test"
+	if runtime.GOOS == "windows" {
+		name = "repo#1%20test"
+	}
+	dir := filepath.Join(t.TempDir(), name)
 	dbPath := filepath.Join(dir, "index.db")
 	database, err := Open(dbPath)
 	if err != nil {

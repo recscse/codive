@@ -183,7 +183,9 @@ function mergeGraph(g) {
     state.byId.set(n.id, n);
   }
   for (const e of g.edges || []) {
-    if (e.id) { if (state.edgeIds.has(e.id)) continue; state.edgeIds.add(e.id); }
+    const edgeKey = e.id || `${e.source_id}\0${e.target_id}\0${e.kind}`;
+    if (state.edgeIds.has(edgeKey)) continue;
+    state.edgeIds.add(edgeKey);
     if (!state.out.has(e.source_id)) state.out.set(e.source_id, []);
     if (!state.in.has(e.target_id)) state.in.set(e.target_id, []);
     state.out.get(e.source_id).push(e);

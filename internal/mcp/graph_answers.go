@@ -65,8 +65,8 @@ func testSearchNote(search db.TestSearch, graphNote string) string {
 }
 
 // graphCallees answers find_callees from the resolved call graph for
-// languages that have one beyond Go's symbol index (Java). ok is false when
-// the graph has nothing for the symbol, so the caller falls back.
+// languages with resolved graphs (Go and Java). ok is false when the graph
+// has nothing for the symbol, so the caller falls back.
 func graphCallees(ctx context.Context, database *sql.DB, root, symbol string) (text string, ok bool, note string) {
 	st, err := graph.Prepare(ctx, database, root, graphWait)
 	if err != nil {
@@ -77,7 +77,11 @@ func graphCallees(ctx context.Context, database *sql.DB, root, symbol string) (t
 	}
 	note = st.Note()
 	id, err := graph.ResolveNodeRef(ctx, database, symbol)
-	if err != nil || graph.NodeLanguage(ctx, database, id) != "Java" {
+	if err != nil {
+		return "", false, ""
+	}
+	lang := graph.NodeLanguage(ctx, database, id)
+	if lang != "Java" && lang != "Go" {
 		return "", false, ""
 	}
 	items, err := graph.Callees(ctx, database, id)
@@ -85,7 +89,7 @@ func graphCallees(ctx context.Context, database *sql.DB, root, symbol string) (t
 		return "", false, note
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Found %d resolved callee(s) of '%s' (Java call graph):\n\n", len(items), symbol)
+	fmt.Fprintf(&sb, "Found %d resolved callee(s) of '%s' (%s call graph):\n\n", len(items), symbol, lang)
 	for i, it := range items {
 		fmt.Fprintf(&sb, "%d. [%s] %s  %s:%d\n   %s, %s, confidence %.2f, at %s", i+1, it.Node.Kind, graph.DisplayName(it.Node),
 			it.Node.FilePath, it.Node.LineNumber, it.Relation, it.Resolution, it.Confidence, it.Location)
@@ -115,7 +119,11 @@ func graphTests(ctx context.Context, database *sql.DB, root, target string) (tex
 		return "", st.Note()
 	}
 	id, err := graph.ResolveNodeRef(ctx, database, target)
-	if err != nil || graph.NodeLanguage(ctx, database, id) != "Java" {
+	if err != nil {
+		return "", st.Note()
+	}
+	lang := graph.NodeLanguage(ctx, database, id)
+	if lang != "Java" && lang != "Go" {
 		return "", st.Note()
 	}
 	items, err := graph.Relationships(ctx, database, "tests", id)
