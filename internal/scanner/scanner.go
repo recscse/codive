@@ -219,6 +219,8 @@ var binaryCache = struct {
 	m map[string]fileStamp
 }{m: make(map[string]fileStamp)}
 
+const maxBinaryCacheEntries = 50000
+
 func knownBinary(path string, info fs.FileInfo) bool {
 	binaryCache.Lock()
 	defer binaryCache.Unlock()
@@ -229,7 +231,49 @@ func knownBinary(path string, info fs.FileInfo) bool {
 func rememberBinary(path string, info fs.FileInfo) {
 	binaryCache.Lock()
 	defer binaryCache.Unlock()
+	if len(binaryCache.m) >= maxBinaryCacheEntries {
+		clear(binaryCache.m)
+	}
 	binaryCache.m[path] = fileStamp{size: info.Size(), modTime: info.ModTime()}
+}
+
+// sniffAndHash checks the first SniffBufferSize bytes for null bytes (binary)
+// and computes the SHA-256 hash in a single file open and pass.
+func sniffAndHash(filePath string) (isBinary bool, hash string, err error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false, "", err
+	}
+	defer f.Close()
+
+	hasher := sha256.New()
+	buf := make([]byte, 32*1024)
+	sniffed := 0
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			if sniffed < SniffBufferSize {
+				checkEnd := n
+				if sniffed+checkEnd > SniffBufferSize {
+					checkEnd = SniffBufferSize - sniffed
+				}
+				for i := 0; i < checkEnd; i++ {
+					if buf[i] == 0 {
+						return true, "", nil
+					}
+				}
+				sniffed += checkEnd
+			}
+			_, _ = hasher.Write(buf[:n])
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return false, "", readErr
+		}
+	}
+	return false, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 // HashFile computes the hex SHA-256 hash of a file's content.
@@ -416,16 +460,17 @@ func ScanIncrementalContext(ctx context.Context, rootDir string, existing map[st
 			return nil
 		}
 
-		// Check if file is binary (unless 0 bytes). Files already known to be
-		// binary at this size/mtime are skipped without being reopened: they
-		// never enter the index, so the unchanged check above can't catch
-		// them, and re-sniffing every one on each watcher pass dominated
-		// no-op rescans of large repos.
-		if info.Size() > 0 {
+		// Check if file is binary and compute its SHA-256 hash in one pass
+		// (unless 0 bytes). Files already known to be binary at this
+		// size/mtime are skipped without being reopened.
+		var hash string
+		if info.Size() == 0 {
+			hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		} else {
 			if knownBinary(path, info) {
 				return nil
 			}
-			binary, err := IsBinary(path)
+			binary, h, err := sniffAndHash(path)
 			if err != nil {
 				return nil
 			}
@@ -433,22 +478,12 @@ func ScanIncrementalContext(ctx context.Context, rootDir string, existing map[st
 				rememberBinary(path, info)
 				return nil
 			}
+			hash = h
 		}
 
 		seenOnDisk[relPath] = true
 		result.LanguageCounts[lang]++
 		result.TotalSizeBytes += info.Size()
-
-		// Compute hash
-		var hash string
-		if info.Size() == 0 {
-			hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-		} else {
-			hash, err = HashFile(path)
-			if err != nil {
-				return nil
-			}
-		}
 
 		record := db.FileRecord{
 			Path:         relPath,

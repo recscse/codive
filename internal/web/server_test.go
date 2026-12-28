@@ -90,4 +90,37 @@ func TestHandleSnippet(t *testing.T) {
 			t.Errorf("expected status 400 for missing file, got %d", rec.Code)
 		}
 	})
+
+	t.Run("secret file blocked", func(t *testing.T) {
+		envFile := filepath.Join(tempDir, ".env")
+		if err := os.WriteFile(envFile, []byte("SECRET_KEY=supersecret\n"), 0600); err != nil {
+			t.Fatalf("failed to write .env: %v", err)
+		}
+		req := httptest.NewRequest("GET", "/api/snippet?file=.env&line=1", nil)
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("expected status 403 for secret file, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("symlink outside repo blocked", func(t *testing.T) {
+		outside := t.TempDir()
+		secret := filepath.Join(outside, "outside.txt")
+		if err := os.WriteFile(secret, []byte("do not leak"), 0600); err != nil {
+			t.Fatalf("failed to write outside file: %v", err)
+		}
+		link := filepath.Join(tempDir, "escape.txt")
+		if err := os.Symlink(secret, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		req := httptest.NewRequest("GET", "/api/snippet?file=escape.txt&line=1", nil)
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("expected status 400 for symlink escape, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
 }

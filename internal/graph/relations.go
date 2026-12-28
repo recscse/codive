@@ -262,6 +262,20 @@ func listing(ctx context.Context, database *sql.DB, relation, filter string) ([]
 	return items, nil
 }
 
+func singularRelation(relation string) string {
+	switch relation {
+	case "dependencies":
+		return "dependency"
+	case "entities":
+		return "entity"
+	case "subclasses":
+		return "subclass"
+	case "config":
+		return "config"
+	}
+	return strings.TrimSuffix(relation, "s")
+}
+
 // FormatRelationships renders relationship results as text.
 func FormatRelationships(relation, symbol string, items []RelatedItem) string {
 	var sb strings.Builder
@@ -274,7 +288,11 @@ func FormatRelationships(relation, symbol string, items []RelatedItem) string {
 		sb.WriteString("Only relationships the analyzers could establish are stored; a type from a dependency (a jar, node_modules) is never in the graph.")
 		return sb.String()
 	}
-	fmt.Fprintf(&sb, "%d %s%s:\n\n", len(items), relation, subject)
+	label := singularRelation(relation)
+	if len(items) != 1 {
+		label = relation
+	}
+	fmt.Fprintf(&sb, "%d %s%s:\n\n", len(items), label, subject)
 	for _, it := range items {
 		name := stepName(it.Node)
 		if it.Node.Kind == KindEndpoint {
@@ -308,9 +326,9 @@ func FormatRelationships(relation, symbol string, items []RelatedItem) string {
 	return sb.String()
 }
 
-// MarshalRelationships renders results as JSON.
+// MarshalRelationships renders results as compact zero-indent JSON.
 func MarshalRelationships(items []RelatedItem) string {
-	b, _ := json.MarshalIndent(items, "", "  ")
+	b, _ := json.MarshalIndent(items, "", "")
 	return string(b)
 }
 

@@ -120,9 +120,32 @@ func isCommentLine(trimmed string) bool {
 	return false
 }
 
+func isIdentChar(b byte) bool {
+	return b == '_' || b == '$' || b >= 0x80 ||
+		('0' <= b && b <= '9') || ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
+}
+
+func containsIdent(line, ident string) bool {
+	for from := 0; from <= len(line)-len(ident); {
+		i := strings.Index(line[from:], ident)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		end := start + len(ident)
+		if (start == 0 || !isIdentChar(line[start-1])) &&
+			(end == len(line) || !isIdentChar(line[end])) {
+			return true
+		}
+		from = start + 1
+	}
+	return false
+}
+
 // BuildGraph scans the workspace index, extracts routes, constructs nodes,
 // links calls and hierarchy, and persists the graph into graph_nodes and graph_edges.
 func BuildGraph(ctx context.Context, database *sql.DB, rootDir string) (*GraphSnapshot, error) {
+	startGen, _ := db.GetMeta(ctx, database, db.ContentGenerationKey)
 	allFiles, err := db.GetAllFiles(ctx, database)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve files: %w", err)
@@ -323,21 +346,22 @@ func BuildGraph(ctx context.Context, database *sql.DB, rootDir string) (*GraphSn
 					for lookAhead := 1; lookAhead <= 6 && (lineIdx+lookAhead) < len(lines); lookAhead++ {
 						aheadLine := lines[lineIdx+lookAhead]
 						for _, name := range symNamesByFile[cleanPath] {
+							if len(name) < 2 || !containsIdent(aheadLine, name) {
+								continue
+							}
 							ids := symByName[name]
-							if strings.Contains(aheadLine, name) {
-								for _, id := range ids {
-									if strings.HasPrefix(id, "sym:"+cleanPath+":") {
-										edges = append(edges, Edge{
-											SourceID:     endpointID,
-											TargetID:     id,
-											Kind:         EdgeRoutesTo,
-											Evidence:     EvidenceInferred,
-											LocationFile: cleanPath,
-											LocationLine: lineNum,
-											Confidence:   0.7,
-										})
-										break
-									}
+							for _, id := range ids {
+								if strings.HasPrefix(id, "sym:"+cleanPath+":") {
+									edges = append(edges, Edge{
+										SourceID:     endpointID,
+										TargetID:     id,
+										Kind:         EdgeRoutesTo,
+										Evidence:     EvidenceInferred,
+										LocationFile: cleanPath,
+										LocationLine: lineNum,
+										Confidence:   0.7,
+									})
+									break
 								}
 							}
 						}
@@ -443,6 +467,12 @@ func BuildGraph(ctx context.Context, database *sql.DB, rootDir string) (*GraphSn
 	if err := db.SetMeta(ctx, database, graphFingerprintKey, filesFingerprint(allFiles)); err != nil {
 		return nil, fmt.Errorf("failed to record graph fingerprint: %w", err)
 	}
+	if err := db.SetMeta(ctx, database, graphEnvKey, currentGraphEnv()); err != nil {
+		return nil, fmt.Errorf("failed to record graph environment: %w", err)
+	}
+	if err := db.SetMeta(ctx, database, graphGenerationKey, startGen); err != nil {
+		return nil, fmt.Errorf("failed to record graph generation: %w", err)
+	}
 
 	return &GraphSnapshot{
 		Nodes:      nodes,
@@ -495,8 +525,14 @@ func dedupeEdges(edges []Edge) []Edge {
 
 const (
 	graphFingerprintKey = "graph_files_fingerprint"
+	graphGenerationKey  = "graph_generation"
+	graphEnvKey         = "graph_env"
 	graphStdlibKey      = "graph_stdlib_types"
 )
+
+func currentGraphEnv() string {
+	return fmt.Sprintf("treesitter=%v;java=%v/%s", treeSitterEnabled(), javaASTEnabled(), javaAnalysisVersion)
+}
 
 // MissingToolchainWarning explains the accuracy cost of indexing Go code
 // without a Go toolchain, where standard library types can't be loaded.
@@ -510,7 +546,9 @@ func Warnings(ctx context.Context, database *sql.DB) []string {
 	return nil
 }
 
-// filesFingerprint changes whenever an indexed file is added, removed or modified.
+// filesFingerprint changes whenever an indexed file is added, removed or its
+// content changes. LastModified/LastIndexed are intentionally omitted so
+// mtime-only MetadataOnly refreshes don't force a full graph rebuild.
 func filesFingerprint(allFiles map[string]db.FileRecord) string {
 	paths := make([]string, 0, len(allFiles))
 	for p := range allFiles {
@@ -518,14 +556,24 @@ func filesFingerprint(allFiles map[string]db.FileRecord) string {
 	}
 	sort.Strings(paths)
 	h := sha256.New()
-	// Turning the tree-sitter pass on or off changes the graph, so it must
-	// make the stored graph stale even when no file changed.
-	fmt.Fprintf(h, "treesitter=%v\n", treeSitterEnabled())
-	fmt.Fprintf(h, "java=%v/%s\n", javaASTEnabled(), javaAnalysisVersion)
+	// Turning the tree-sitter or Java pass on/off changes the graph.
+	fmt.Fprintf(h, "%s\n", currentGraphEnv())
 	for _, p := range paths {
-		fmt.Fprintf(h, "%s\x00%+v\n", p, allFiles[p])
+		rec := allFiles[p]
+		fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s\n", p, rec.Language, rec.SizeBytes, rec.ContentHash)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func marshalMeta(m map[string]string) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }
 
 func hasGoFiles(allFiles map[string]db.FileRecord) bool {
@@ -568,9 +616,8 @@ func saveGraphToDB(ctx context.Context, database *sql.DB, nodes []Node, edges []
 	defer nodeStmt.Close()
 
 	for _, n := range nodes {
-		metaBytes, _ := json.Marshal(n.Metadata)
 		if _, err := nodeStmt.ExecContext(ctx,
-			n.ID, string(n.Kind), n.Label, n.FilePath, n.LineNumber, n.EndLineNumber, n.Language, n.Signature, string(metaBytes),
+			n.ID, string(n.Kind), n.Label, n.FilePath, n.LineNumber, n.EndLineNumber, n.Language, n.Signature, marshalMeta(n.Metadata),
 		); err != nil {
 			return err
 		}
@@ -587,9 +634,8 @@ func saveGraphToDB(ctx context.Context, database *sql.DB, nodes []Node, edges []
 	defer edgeStmt.Close()
 
 	for _, e := range edges {
-		metaBytes, _ := json.Marshal(e.Metadata)
 		if _, err := edgeStmt.ExecContext(ctx,
-			e.SourceID, e.TargetID, string(e.Kind), string(e.Evidence), e.LocationFile, e.LocationLine, e.Confidence, string(metaBytes),
+			e.SourceID, e.TargetID, string(e.Kind), string(e.Evidence), e.LocationFile, e.LocationLine, e.Confidence, marshalMeta(e.Metadata),
 		); err != nil {
 			return err
 		}

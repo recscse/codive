@@ -20,6 +20,7 @@ import (
 
 type graphBuild struct {
 	done    chan struct{}
+	cancel  context.CancelFunc
 	err     error
 	started time.Time
 }
@@ -36,10 +37,12 @@ func startBuild(database *sql.DB, rootDir string) *graphBuild {
 	if b := builds[database]; b != nil {
 		return b
 	}
-	b := &graphBuild{done: make(chan struct{}), started: time.Now()}
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &graphBuild{done: make(chan struct{}), cancel: cancel, started: time.Now()}
 	builds[database] = b
 	go func() {
-		_, err := BuildGraph(context.Background(), database, rootDir)
+		defer cancel()
+		_, err := BuildGraph(ctx, database, rootDir)
 		buildsMu.Lock()
 		b.err = err
 		delete(builds, database)
@@ -47,6 +50,16 @@ func startBuild(database *sql.DB, rootDir string) *graphBuild {
 		close(b.done)
 	}()
 	return b
+}
+
+// CancelBuild cancels any background graph build running for database.
+func CancelBuild(database *sql.DB) {
+	buildsMu.Lock()
+	b := builds[database]
+	buildsMu.Unlock()
+	if b != nil && b.cancel != nil {
+		b.cancel()
+	}
 }
 
 // EnsureFresh brings the graph up to date with the file index, waiting until

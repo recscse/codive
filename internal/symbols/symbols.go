@@ -77,7 +77,10 @@ func extractGoSymbols(relPath string, content []byte) ([]db.SymbolRecord, error)
 	if err != nil {
 		return extractGenericSymbols(relPath, content)
 	}
+	return extractGoSymbolsFromAST(relPath, fset, node), nil
+}
 
+func extractGoSymbolsFromAST(relPath string, fset *token.FileSet, node *ast.File) []db.SymbolRecord {
 	var symbols []db.SymbolRecord
 
 	for _, decl := range node.Decls {
@@ -140,7 +143,7 @@ func extractGoSymbols(relPath string, content []byte) ([]db.SymbolRecord, error)
 		}
 	}
 
-	return symbols, nil
+	return symbols
 }
 
 // Regex patterns for various languages

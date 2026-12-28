@@ -181,7 +181,6 @@ func RunInit(targetDir string) error {
 
 	fmt.Println()
 	ui.Header("codive — Repository Index Initialization")
-	ui.Divider()
 	ui.KeyValueHighlight("Indexed Files", fmt.Sprintf("%s (%s)", ui.Count(result.TotalFiles, "file", "files"), formatBytes(result.TotalSizeBytes)))
 	ui.KeyValueHighlight("AST Symbols", ui.Count(result.SymbolCount, "symbol", "symbols"))
 	ui.KeyValue("Language", result.PrimaryLang)

@@ -245,12 +245,6 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 	var directCallers []Node
 	callerResolutions := make(map[string]int)
 	counted := make(map[string]bool)
-	for _, e := range directEdges {
-		if isCallerEdge(e) && !counted[e.SourceID] {
-			counted[e.SourceID] = true
-			callerResolutions[EdgeResolution(e)]++
-		}
-	}
 	directMap := make(map[string]bool)
 	impactedFilesMap := make(map[string]bool)
 	if targetNode.FilePath != "" {
@@ -260,7 +254,7 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 	// Callers in test code are tests to run, not production code at risk.
 	var callingTests []Node
 	seenTests := make(map[string]bool)
-	classify := func(sourceID string) (*Node, bool) {
+	classify := func(sourceID string, reason string) (*Node, bool) {
 		caller, err := getNodeByID(ctx, database, sourceID)
 		if err != nil {
 			return nil, false
@@ -268,7 +262,7 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 		if isTestPath(caller.FilePath) {
 			if !seenTests[caller.ID] {
 				seenTests[caller.ID] = true
-				annotate(caller, "reason", "calls "+stepName(*targetNode))
+				annotate(caller, "reason", reason)
 				callingTests = append(callingTests, *caller)
 			}
 			return nil, false
@@ -282,7 +276,11 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 
 	for _, e := range directEdges {
 		if isCallerEdge(e) && !directMap[e.SourceID] {
-			if caller, ok := classify(e.SourceID); ok {
+			if caller, ok := classify(e.SourceID, "calls "+stepName(*targetNode)); ok {
+				if !counted[e.SourceID] {
+					counted[e.SourceID] = true
+					callerResolutions[EdgeResolution(e)]++
+				}
 				if s := viaSuper[caller.ID]; s != "" {
 					annotate(caller, "reason", "calls "+s+", which this implements")
 				}
@@ -297,7 +295,7 @@ func AnalyzeImpact(ctx context.Context, database *sql.DB, targetID string) (*Imp
 		secondHopEdges, _ := getIncomingEdges(ctx, database, dc.ID)
 		for _, e2 := range secondHopEdges {
 			if isCallerEdge(e2) && !directMap[e2.SourceID] && e2.SourceID != targetID {
-				if caller, ok := classify(e2.SourceID); ok {
+				if caller, ok := classify(e2.SourceID, "calls "+stepName(dc)+", which reaches "+stepName(*targetNode)); ok {
 					transitiveCallers = append(transitiveCallers, *caller)
 				}
 			}

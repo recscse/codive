@@ -344,6 +344,18 @@ func Stop() error {
 }
 
 func stopPID(e Endpoint) error {
+	if _, err := Control("shutdown", e.Version); err == nil {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			c, dialErr := net.DialTimeout("tcp", e.Addr, 100*time.Millisecond)
+			if dialErr != nil {
+				RemoveEndpoint(e.PID)
+				return nil
+			}
+			c.Close()
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
 	p, err := os.FindProcess(e.PID)
 	if err != nil {
 		return err

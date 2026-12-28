@@ -46,6 +46,7 @@ type proxy struct {
 	initializedLine []byte
 	swallow         string // id of a replayed initialize, whose reply the client must not see
 	closed          bool
+	draining        bool
 	fatal           chan error
 }
 
@@ -79,6 +80,7 @@ func Proxy(in io.Reader, out io.Writer, dial func() (net.Conn, error)) error {
 		select {
 		case b, ok := <-lines:
 			if !ok {
+				p.waitPending(5 * time.Second)
 				p.shutdown()
 				return nil
 			}
@@ -90,6 +92,25 @@ func Proxy(in io.Reader, out io.Writer, dial func() (net.Conn, error)) error {
 			p.shutdown()
 			return err
 		}
+	}
+}
+
+// waitPending lets in-flight responses arrive when stdin closes right after
+// sending requests (for example, scripted or piped MCP clients).
+func (p *proxy) waitPending(timeout time.Duration) {
+	p.mu.Lock()
+	p.draining = true
+	p.mu.Unlock()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		p.mu.Lock()
+		remaining := len(p.pending)
+		closed := p.closed
+		p.mu.Unlock()
+		if remaining == 0 || closed {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -165,9 +186,9 @@ func (p *proxy) readLoop(c net.Conn, gen int) {
 		}
 		if err != nil {
 			p.mu.Lock()
-			closed := p.closed
+			stop := p.closed || p.draining
 			p.mu.Unlock()
-			if closed {
+			if stop {
 				return
 			}
 			if rerr := p.reconnect(gen); rerr != nil {
@@ -185,16 +206,21 @@ func (p *proxy) readLoop(c net.Conn, gen int) {
 // new one. If another goroutine already did, it does nothing.
 func (p *proxy) reconnect(failedGen int) error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return errors.New("closed")
 	}
 	if p.gen != failedGen {
+		p.mu.Unlock()
 		return nil
 	}
 	p.conn.Close()
 
-	for _, id := range p.pending {
+	pending := p.pending
+	p.pending = map[string]json.RawMessage{}
+	p.mu.Unlock()
+
+	for _, id := range pending {
 		msg, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      id,
@@ -202,11 +228,20 @@ func (p *proxy) reconnect(failedGen int) error {
 		})
 		p.writeOut(append(msg, '\n'))
 	}
-	p.pending = map[string]json.RawMessage{}
 
 	var c net.Conn
 	var err error
 	for deadline := time.Now().Add(reconnectWindow); ; {
+		p.mu.Lock()
+		closed := p.closed
+		genChanged := p.gen != failedGen
+		p.mu.Unlock()
+		if closed {
+			return errors.New("closed")
+		}
+		if genChanged {
+			return nil
+		}
 		if c, err = p.dial(); err == nil {
 			break
 		}
@@ -215,21 +250,51 @@ func (p *proxy) reconnect(failedGen int) error {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	if p.initLine != nil {
-		p.swallow = string(parseEnvelope(p.initLine).ID)
-		if _, err := c.Write(p.initLine); err != nil {
+
+	p.mu.Lock()
+	if p.closed || p.gen != failedGen {
+		closed := p.closed
+		p.mu.Unlock()
+		c.Close()
+		if closed {
+			return errors.New("closed")
+		}
+		return nil
+	}
+	initLine := p.initLine
+	initializedLine := p.initializedLine
+	if initLine != nil {
+		p.swallow = string(parseEnvelope(initLine).ID)
+	}
+	p.mu.Unlock()
+
+	if initLine != nil {
+		if _, err := c.Write(initLine); err != nil {
 			c.Close()
 			return err
 		}
-		if p.initializedLine != nil {
-			if _, err := c.Write(p.initializedLine); err != nil {
+		if initializedLine != nil {
+			if _, err := c.Write(initializedLine); err != nil {
 				c.Close()
 				return err
 			}
 		}
 	}
+
+	p.mu.Lock()
+	if p.closed || p.gen != failedGen {
+		closed := p.closed
+		p.mu.Unlock()
+		c.Close()
+		if closed {
+			return errors.New("closed")
+		}
+		return nil
+	}
 	p.conn = c
 	p.gen++
-	go p.readLoop(c, p.gen)
+	gen := p.gen
+	p.mu.Unlock()
+	go p.readLoop(c, gen)
 	return nil
 }
