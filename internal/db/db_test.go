@@ -112,6 +112,9 @@ func TestDB(t *testing.T) {
 		"main.go":      "package main\n\nfunc main() {\n\tprintln(\"hello scanner\")\n}\n",
 		"util/math.go": "package util\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n",
 	}
+	for p, body := range ftsFiles {
+		writeTestFile(t, tempDir, p, body)
+	}
 	if err := SaveFTS(ctx, database, ftsFiles); err != nil {
 		t.Fatalf("failed to save fts: %v", err)
 	}
@@ -123,10 +126,13 @@ func TestDB(t *testing.T) {
 	if len(results) != 1 || results[0].Path != "main.go" {
 		t.Errorf("expected match in main.go, got %+v", results)
 	}
+	if !strings.Contains(results[0].Snippet, ">>>scanner<<<") {
+		t.Errorf("expected highlighted snippet for scanner, got %q", results[0].Snippet)
+	}
 
 	content, err := GetFileContent(ctx, database, "main.go")
 	if err != nil || content != ftsFiles["main.go"] {
-		t.Errorf("expected file content to match")
+		t.Errorf("expected file content to match, got %q err=%v", content, err)
 	}
 }
 
@@ -341,7 +347,8 @@ func TestWordMatching(t *testing.T) {
 // References and callers must match whole identifiers, and symbol search must
 // treat '_' and '%' literally.
 func TestReferencesMatchWholeIdentifiers(t *testing.T) {
-	database, err := Open(filepath.Join(t.TempDir(), ".codive", "index.db"))
+	root := t.TempDir()
+	database, err := Open(filepath.Join(root, ".codive", "index.db"))
 	if err != nil {
 		t.Fatalf("failed to open database: %v", err)
 	}
@@ -350,6 +357,7 @@ func TestReferencesMatchWholeIdentifiers(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	content := "package p\n\nfunc Scan() {}\n\nfunc ScanIncremental() {}\n\nfunc run() {\n\tScan()\n\tScanIncremental()\n}\n"
+	writeTestFile(t, root, "p.go", content)
 	if err := ApplyIndexChanges(ctx, database, IndexChanges{
 		Files: []FileRecord{{Path: "p.go", Language: "Go", SizeBytes: int64(len(content)), ContentHash: "h", LastModified: now, LastIndexed: now}},
 		Symbols: []SymbolRecord{
@@ -391,7 +399,8 @@ func TestReferencesMatchWholeIdentifiers(t *testing.T) {
 // types count when mentioned, the signature line and the symbol itself are
 // ignored, and the body ends at the next declaration in the file.
 func TestFindCallees(t *testing.T) {
-	database, err := Open(filepath.Join(t.TempDir(), ".codive", "index.db"))
+	root := t.TempDir()
+	database, err := Open(filepath.Join(root, ".codive", "index.db"))
 	if err != nil {
 		t.Fatalf("failed to open database: %v", err)
 	}
@@ -400,6 +409,7 @@ func TestFindCallees(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	main := "package p\n\nfunc Target(c *Config) Result {\n\tHelper()\n\t// OtherFunc is only mentioned\n\tv := Settings{}\n\tTarget(nil)\n\treturn v\n}\n\nfunc After() { Unrelated() }\n"
+	writeTestFile(t, root, "main.go", main)
 	syms := []SymbolRecord{
 		{FilePath: "main.go", Name: "Target", Kind: "function", Signature: "func Target(c *Config) Result", LineNumber: 3},
 		{FilePath: "main.go", Name: "After", Kind: "function", Signature: "func After()", LineNumber: 11},
@@ -436,7 +446,8 @@ func TestFindCallees(t *testing.T) {
 // A capped reference page must report that more matches exist, and an
 // uncapped one must not.
 func TestFindReferencesPageReportsMore(t *testing.T) {
-	database, err := Open(filepath.Join(t.TempDir(), ".codive", "index.db"))
+	root := t.TempDir()
+	database, err := Open(filepath.Join(root, ".codive", "index.db"))
 	if err != nil {
 		t.Fatalf("failed to open database: %v", err)
 	}
@@ -445,6 +456,7 @@ func TestFindReferencesPageReportsMore(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	content := "Hit()\nHit()\nHit()\n"
+	writeTestFile(t, root, "a.go", content)
 	if err := ApplyIndexChanges(ctx, database, IndexChanges{
 		Files: []FileRecord{{Path: "a.go", Language: "Go", SizeBytes: 1, ContentHash: "h", LastModified: now, LastIndexed: now}},
 		FTS:   map[string]string{"a.go": content},
@@ -516,3 +528,99 @@ func TestFindFiles(t *testing.T) {
 		t.Fatalf("FindFiles(config/*) failed: got %v, err=%v", files, err)
 	}
 }
+
+func TestMigrateV11ToV12ContentlessFileFTS(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(root, ".codive", "index.db")
+	rawDB, err := OpenRaw(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v11 := `
+		CREATE TABLE files (
+			path TEXT PRIMARY KEY,
+			language TEXT NOT NULL,
+			size_bytes INTEGER NOT NULL,
+			content_hash TEXT NOT NULL,
+			last_modified TIMESTAMP NOT NULL,
+			last_indexed TIMESTAMP NOT NULL
+		);
+		CREATE VIRTUAL TABLE file_fts USING fts5(path UNINDEXED, content, tokenize = 'porter unicode61');
+		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE symbols (file_path TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, signature TEXT NOT NULL, line_number INTEGER NOT NULL, PRIMARY KEY (file_path, name, kind, line_number));
+		CREATE VIRTUAL TABLE symbol_fts USING fts5(file_path UNINDEXED, name UNINDEXED, kind UNINDEXED, line_number UNINDEXED, name_terms, doc_terms, body_terms, tokenize = 'porter unicode61');
+		CREATE TABLE decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, summary TEXT NOT NULL, created_at TIMESTAMP NOT NULL);
+		CREATE TABLE telemetry (id INTEGER PRIMARY KEY AUTOINCREMENT, tool_name TEXT NOT NULL, tokens_saved INTEGER NOT NULL, latency_saved_ms INTEGER NOT NULL, created_at TIMESTAMP NOT NULL, raw_estimate INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE intent_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TIMESTAMP NOT NULL, query TEXT NOT NULL, candidates TEXT NOT NULL, shown INTEGER NOT NULL, positives TEXT, resolved_at TIMESTAMP);
+		CREATE TABLE symbol_usage (file_path TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, uses INTEGER NOT NULL, last_used TIMESTAMP NOT NULL, PRIMARY KEY (file_path, name, kind));
+		CREATE TABLE graph_nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, file_path TEXT NOT NULL, line_number INTEGER NOT NULL DEFAULT 0, end_line_number INTEGER NOT NULL DEFAULT 0, language TEXT NOT NULL DEFAULT '', signature TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '{}');
+		CREATE TABLE graph_edges (source_id TEXT NOT NULL, target_id TEXT NOT NULL, kind TEXT NOT NULL, evidence TEXT NOT NULL, location_file TEXT NOT NULL DEFAULT '', location_line INTEGER NOT NULL DEFAULT 0, confidence REAL NOT NULL DEFAULT 1.0, metadata_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (source_id, target_id, kind)) WITHOUT ROWID;
+		INSERT INTO files VALUES ('svc/order.go', 'Go', 42, 'h1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		INSERT INTO file_fts (path, content) VALUES ('svc/order.go', 'package svc\nfunc PlaceOrder() { chargeCard() }');
+		PRAGMA user_version = 11;
+	`
+	if _, err := rawDB.Exec(v11); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	writeTestFile(t, root, "svc/order.go", "package svc\nfunc PlaceOrder() { chargeCard() }")
+	database, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open migration v11->v12 failed: %v", err)
+	}
+	defer func() {
+		UnregisterRoot(database)
+		database.Close()
+	}()
+
+	if v, err := GetSchemaVersion(database); err != nil || v != 12 {
+		t.Fatalf("schema version = %d, err=%v; want 12", v, err)
+	}
+	var hasContent int
+	if err := database.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name = 'file_fts_content';").Scan(&hasContent); err != nil || hasContent != 0 {
+		t.Fatalf("file_fts_content count = %d, err=%v; want 0", hasContent, err)
+	}
+	if _, err := database.Exec("VACUUM;"); err != nil {
+		t.Fatalf("VACUUM failed: %v", err)
+	}
+	ctx := context.Background()
+	hits, err := SearchFTS(ctx, database, "chargeCard", 5)
+	if err != nil || len(hits) != 1 || hits[0].Path != "svc/order.go" {
+		t.Fatalf("SearchFTS after migration+VACUUM = %+v, err=%v", hits, err)
+	}
+	if !strings.Contains(hits[0].Snippet, ">>>chargeCard<<<") {
+		t.Errorf("expected snippet highlight, got %q", hits[0].Snippet)
+	}
+}
+
+func TestReadIndexedFileBlocksSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("TOPSECRET"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(root, "escape.go")
+	if err := os.Symlink(secretPath, linkPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	database, err := Open(filepath.Join(root, ".codive", "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		UnregisterRoot(database)
+		database.Close()
+	}()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := SaveFiles(ctx, database, []FileRecord{{Path: "escape.go", Language: "Go", SizeBytes: 9, ContentHash: "h", LastModified: now, LastIndexed: now}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetFileContent(ctx, database, "escape.go"); err == nil {
+		t.Fatal("expected symlink escape to be rejected by GetFileContent")
+	}
+}
+

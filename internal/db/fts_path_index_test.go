@@ -3,20 +3,36 @@ package db
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-func openTestIndex(t *testing.T) *sql.DB {
+func openTestIndex(t *testing.T) (*sql.DB, string) {
 	t.Helper()
-	database, err := Open(filepath.Join(t.TempDir(), ".codive", "index.db"))
+	root := t.TempDir()
+	database, err := Open(filepath.Join(root, ".codive", "index.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	t.Cleanup(func() { database.Close() })
-	return database
+	t.Cleanup(func() {
+		UnregisterRoot(database)
+		database.Close()
+	})
+	return database, root
+}
+
+func writeTestFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func fileChange(path, body, symbol string) IndexChanges {
@@ -48,37 +64,47 @@ func queryPlan(t *testing.T, database *sql.DB, query string, args ...any) string
 	return strings.Join(plan, "\n")
 }
 
-// Replacing or deleting one file's full-text rows must find them through the
-// path index. Filtering an FTS table by its UNINDEXED path column reads every
-// row, which on a large index made each sync hold the write lock for seconds
-// however small the change was.
+// Replacing or deleting one file's full-text rows must find them by index
+// without scanning either FTS table. file_fts is contentless and keyed by
+// files.id (no file_fts_content table), while symbol_fts uses idx_symbol_fts_path.
 func TestFTSRowsAreFoundByPathIndex(t *testing.T) {
-	database := openTestIndex(t)
+	database, root := openTestIndex(t)
 	ctx := context.Background()
+	writeTestFile(t, root, "a.go", "alpha")
 	if err := ApplyIndexChanges(ctx, database, fileChange("a.go", "alpha", "Alpha")); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, tc := range []struct{ table, rowsByPath, index string }{
-		{"file_fts", fileFTSRowsByPath, "idx_file_fts_path"},
-		{"symbol_fts", symbolFTSRowsByPath, "idx_symbol_fts_path"},
-	} {
-		plan := queryPlan(t, database, "DELETE FROM "+tc.table+" WHERE rowid IN ("+tc.rowsByPath+" IN (?, ?));", "a.go", "b.go")
-		if !strings.Contains(plan, tc.index) {
-			t.Errorf("%s: deleting by path doesn't use %s:\n%s", tc.table, tc.index, plan)
-		}
-		// FTS5 reports a rowid lookup as index "0:=" and a full scan as "0:".
-		if !strings.Contains(plan, tc.table+" VIRTUAL TABLE INDEX 0:=") {
-			t.Errorf("%s: rows aren't deleted by rowid lookup:\n%s", tc.table, plan)
-		}
+	var hasContentTable int
+	if err := database.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name = 'file_fts_content';").Scan(&hasContentTable); err != nil {
+		t.Fatal(err)
+	}
+	if hasContentTable != 0 {
+		t.Fatalf("expected contentless file_fts with no file_fts_content table, found %d", hasContentTable)
+	}
+
+	filePlan := queryPlan(t, database, "DELETE FROM file_fts WHERE rowid IN (SELECT id FROM files WHERE path IN (?, ?));", "a.go", "b.go")
+	if !strings.Contains(filePlan, "file_fts VIRTUAL TABLE INDEX 0:=") {
+		t.Errorf("file_fts: rows aren't deleted by rowid lookup:\n%s", filePlan)
+	}
+
+	symPlan := queryPlan(t, database, "DELETE FROM symbol_fts WHERE rowid IN ("+symbolFTSRowsByPath+" IN (?, ?));", "a.go", "b.go")
+	if !strings.Contains(symPlan, "idx_symbol_fts_path") {
+		t.Errorf("symbol_fts: deleting by path doesn't use idx_symbol_fts_path:\n%s", symPlan)
+	}
+	if !strings.Contains(symPlan, "symbol_fts VIRTUAL TABLE INDEX 0:=") {
+		t.Errorf("symbol_fts: rows aren't deleted by rowid lookup:\n%s", symPlan)
 	}
 }
 
 func TestApplyIndexChangesReplacesAndDeletesFullTextRows(t *testing.T) {
-	database := openTestIndex(t)
+	database, root := openTestIndex(t)
 	ctx := context.Background()
 	apply := func(c IndexChanges) {
 		t.Helper()
+		for p, body := range c.FTS {
+			writeTestFile(t, root, p, body)
+		}
 		if err := ApplyIndexChanges(ctx, database, c); err != nil {
 			t.Fatalf("ApplyIndexChanges: %v", err)
 		}
@@ -158,30 +184,32 @@ func TestApplyIndexChangesReplacesAndDeletesFullTextRows(t *testing.T) {
 	}
 }
 
-// An index written before the path indexes existed has none. The first write
-// must still work and leave them in place.
+// An index written before the symbol path index existed has none. The first
+// write must still work and leave it in place.
 func TestFullTextPathIndexesAreAddedToAnOlderIndex(t *testing.T) {
-	database := openTestIndex(t)
+	database, root := openTestIndex(t)
 	ctx := context.Background()
+	writeTestFile(t, root, "a.go", "alpha")
 	if err := ApplyIndexChanges(ctx, database, fileChange("a.go", "alpha", "Alpha")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec("DROP INDEX idx_file_fts_path; DROP INDEX idx_symbol_fts_path;"); err != nil {
+	if _, err := database.Exec("DROP INDEX idx_symbol_fts_path;"); err != nil {
 		t.Fatalf("simulating an older index: %v", err)
 	}
 	if content, err := GetFileContent(ctx, database, "a.go"); err != nil || content != "alpha" {
 		t.Errorf("lookup without the index: %q, %v", content, err)
 	}
 
+	writeTestFile(t, root, "a.go", "bravo")
 	if err := ApplyIndexChanges(ctx, database, fileChange("a.go", "bravo", "Bravo")); err != nil {
 		t.Fatalf("write to an older index: %v", err)
 	}
 	var n int
-	if err := database.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_file_fts_path', 'idx_symbol_fts_path');").Scan(&n); err != nil {
+	if err := database.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_symbol_fts_path';").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 2 {
-		t.Errorf("%d path indexes after a write, want 2", n)
+	if n != 1 {
+		t.Errorf("%d symbol path indexes after a write, want 1", n)
 	}
 	if res, _ := SearchFTS(ctx, database, "alpha", 5); len(res) != 0 {
 		t.Errorf("old content survived the write: %v", res)
