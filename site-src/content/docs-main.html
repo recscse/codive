@@ -14,8 +14,15 @@
       </div>
 
       <div class="callout">
-        <strong>Why codive?</strong> Without a context engine, an AI agent reading a 1,200-line controller file uses context on every line. With <code>codive get_file_skeleton</code>, it reads signatures and line ranges instead, then opens only what it needs.
+        <strong>Why codive?</strong> Built-in agent tools already cover plain text search well. codive focuses on semantic impact and architecture for Go and Java/Spring Boot — callers through interfaces and DI, execution flow from HTTP routes to database tables, and tests to run — plus compact file skeletons and symbol lookups.
       </div>
+
+      <figure class="my-8 overflow-hidden rounded-lg bg-night shadow-lg">
+        <video class="block h-auto w-full" controls playsinline preload="metadata" poster="assets/codive-demo.gif">
+          <source src="assets/codive-demo.mp4" type="video/mp4">
+          <img src="assets/codive-demo.gif" width="960" height="540" alt="codive demo showing blast radius, execution flow, and MCP setup on a Spring Boot service">
+        </video>
+      </figure>
 
       <!-- ── How It Works ── -->
       <h2 id="how-it-works">How It Works</h2>
@@ -24,11 +31,11 @@
       <div class="feature-grid">
         <div class="feature-card">
           <h4>CLI Mode</h4>
-          <p>Direct terminal commands for developers: <code>codive search</code>, <code>codive symbol</code>, <code>codive blast</code>. Results print to stdout in clean, readable format.</p>
+          <p>Direct terminal commands for developers: <code>codive search</code>, <code>codive symbol</code>, <code>codive blast</code>, <code>codive diff</code>. Results print to stdout in clean, readable format.</p>
         </div>
         <div class="feature-card">
           <h4>MCP Server Mode</h4>
-          <p>Run <code>codive serve</code> to start a JSON-RPC 2.0 server over stdio. AI coding agents (Claude, Antigravity, Cursor) call its 18 typed tools directly via the Model Context Protocol.</p>
+          <p>Run <code>codive serve</code> to start a JSON-RPC 2.0 server over stdio forwarding to a shared loopback daemon. AI coding agents call its 19 typed tools via the Model Context Protocol.</p>
         </div>
         <div class="feature-card">
           <h4>Index Layer</h4>
@@ -36,7 +43,7 @@
         </div>
         <div class="feature-card">
           <h4>Auto Sync</h4>
-          <p><code>codive watch</code> monitors the filesystem and incrementally re-indexes changed files. Git hooks (<code>post-commit</code>, <code>post-checkout</code>) keep the index current automatically.</p>
+          <p>Background sync and git hooks (<code>post-commit</code>, <code>post-checkout</code>, <code>post-merge</code>) keep the index current automatically. Set <code>codive watch</code> for continuous polling.</p>
         </div>
       </div>
 
@@ -253,7 +260,7 @@ codive serve /path/to/repo</pre>
 
       <!-- ── MCP Tools ── -->
       <h2 id="mcp-overview">MCP Tools Reference</h2>
-      <p>When running as an MCP server, codive exposes 14 deterministic tools. All tools accept an optional <code>workspace_path</code> string argument to target a specific repository if multiple are indexed.</p>
+      <p>When running as an MCP server, codive exposes 19 typed tools. All tools accept an optional <code>workspace_path</code> string argument to target a specific repository if multiple are indexed.</p>
 
       <div class="table-wrap">
         <table>
@@ -263,6 +270,7 @@ codive serve /path/to/repo</pre>
           <tbody>
             <tr><td><code>get_repo_map</code></td><td>Discovery</td></tr>
             <tr><td><code>find_symbol</code></td><td>Navigation</td></tr>
+            <tr><td><code>find_files</code></td><td>Navigation</td></tr>
             <tr><td><code>find_references</code></td><td>Navigation</td></tr>
             <tr><td><code>find_callers</code></td><td>Navigation</td></tr>
             <tr><td><code>find_callees</code></td><td>Navigation</td></tr>
@@ -274,6 +282,9 @@ codive serve /path/to/repo</pre>
             <tr><td><code>get_git_changes</code></td><td>Git</td></tr>
             <tr><td><code>pack_feature_context</code></td><td>Context</td></tr>
             <tr><td><code>blast_radius</code></td><td>Impact</td></tr>
+            <tr><td><code>get_execution_flow</code></td><td>Graph</td></tr>
+            <tr><td><code>get_relationships</code></td><td>Graph</td></tr>
+            <tr><td><code>get_codebase_graph</code></td><td>Graph</td></tr>
             <tr><td><code>save_decision</code></td><td>Memory</td></tr>
             <tr><td><code>get_decisions</code></td><td>Memory</td></tr>
           </tbody>
@@ -448,22 +459,31 @@ codive serve /path/to/repo</pre>
         </div>
       </div>
 
-      <!-- ── Integrations ── -->
+      <!-- ── Graph & File Tools ── -->
       <h3 id="tool-get-execution-flow"><code>get_execution_flow</code></h3>
-      <p>Traces what a route, command or function reaches, from the code graph. Go only for call links.</p>
+      <p>Traces what a route (e.g. <code>POST /api/orders</code>), command, or function reaches in the resolved code graph for <strong>Go</strong> and <strong>Java/Spring Boot</strong>, including the evidence for each hop and unresolved calls.</p>
       <div class="param-list">
-        <div class="param"><div class="param-name">node_id <span class="param-required">required</span></div><div>A graph node ID, such as <code>endpoint:GET:/api/users</code> or <code>sym:pkg/auth.go:Login:24</code>.</div></div>
+        <div class="param"><div class="param-name">node_id <span class="param-required">required</span></div><div>A graph node ID or reference, such as <code>endpoint:POST:/api/orders</code>, <code>OrderServiceImpl.placeOrder</code>, or <code>sym:pkg/auth.go:Login:24</code>.</div></div>
         <div class="param"><div class="param-name">depth <span class="param-optional">optional</span></div><div>Maximum call depth. Default 6.</div></div>
+        <div class="param"><div class="param-name">format <span class="param-optional">optional</span></div><div><code>json</code> (default, for programmatic callers) or <code>text</code> (recommended for AI agents — much smaller and easier to read).</div></div>
+      </div>
+
+      <h3 id="tool-get-relationships"><code>get_relationships</code></h3>
+      <p>Queries structural edges in the code graph: implementations, subclasses, injected dependencies, HTTP endpoints, Spring components, JPA entities, configuration keys (never values), and linked tests.</p>
+      <div class="param-list">
+        <div class="param"><div class="param-name">relation <span class="param-required">required</span></div><div>Relationship kind, e.g. <code>implementations</code>, <code>subclasses</code>, <code>injected</code>, <code>endpoints</code>, <code>components</code>, <code>entities</code>, <code>config</code>, or <code>tests</code>.</div></div>
+        <div class="param"><div class="param-name">symbol <span class="param-optional">optional</span></div><div>Optional symbol or endpoint filter.</div></div>
+        <div class="param"><div class="param-name">format <span class="param-optional">optional</span></div><div><code>text</code> (default) or <code>json</code>.</div></div>
       </div>
 
       <h3 id="tool-get-codebase-graph"><code>get_codebase_graph</code></h3>
-      <p>Returns graph nodes and edges for files, symbols, endpoints and packages. Each edge says whether it was resolved directly or inferred.</p>
+      <p>Returns a bounded snapshot of graph nodes and edges for files, symbols, endpoints, and packages. Each edge records whether it was resolved directly or inferred.</p>
       <div class="param-list">
-        <div class="param"><div class="param-name">limit <span class="param-optional">optional</span></div><div>Maximum nodes to return. Default 2000.</div></div>
+        <div class="param"><div class="param-name">limit <span class="param-optional">optional</span></div><div>Maximum nodes to return. Default 100.</div></div>
       </div>
 
       <h3 id="tool-find-files"><code>find_files</code></h3>
-      <p>Finds indexed files by name or path.</p>
+      <p>Finds indexed files by name, substring, or glob pattern.</p>
 
       <h2 id="int-antigravity">Google Antigravity Integration</h2>
       <p>Run <code>codive setup</code> to register automatically, or add manually to <code>~/.gemini/config/mcp_config.json</code>:</p>
@@ -512,7 +532,7 @@ codive serve /path/to/repo</pre>
 
       <!-- ── Architecture ── -->
       <h2 id="arch-index">Index Architecture</h2>
-      <p>The <code>.codive/index.db</code> SQLite database contains four tables:</p>
+      <p>The <code>.codive/index.db</code> SQLite database (schema v11) contains 11 tables:</p>
 
       <div class="table-wrap">
         <table>
@@ -520,74 +540,121 @@ codive serve /path/to/repo</pre>
           <tbody>
             <tr>
               <td><code>files</code></td>
-              <td>One row per file: path, language, size, last-modified timestamp, content hash</td>
-              <td><code>get_repo_map</code>, <code>update</code></td>
+              <td>One row per file: path, language, size, last-modified timestamp, content hash. SQLite triggers maintain <code>meta[content_generation]</code> on content changes.</td>
+              <td><code>get_repo_map</code>, <code>find_files</code>, <code>update</code></td>
             </tr>
             <tr>
               <td><code>symbols</code></td>
-              <td>One row per symbol: file path, line number, kind (class/function/annotation/dependency), name, full signature</td>
-              <td><code>find_symbol</code>, <code>find_callers</code>, <code>blast_radius</code></td>
+              <td>One row per symbol: file path, line number, kind (class/function/annotation/dependency), name, full signature.</td>
+              <td><code>find_symbol</code>, <code>find_callers</code>, <code>read_symbol</code></td>
             </tr>
             <tr>
-              <td><code>files_fts</code></td>
-              <td>SQLite FTS5 virtual table over all file content for full-text search</td>
+              <td><code>file_fts</code></td>
+              <td>SQLite FTS5 virtual table over file content (Porter + unicode61) for full-text search.</td>
               <td><code>search_code</code>, <code>pack_feature_context</code></td>
             </tr>
             <tr>
+              <td><code>symbol_fts</code></td>
+              <td>SQLite FTS5 virtual table indexing split symbol names, doc comments, and body terms.</td>
+              <td>Intent-ranked symbol search</td>
+            </tr>
+            <tr>
+              <td><code>graph_nodes</code></td>
+              <td>Semantic graph nodes: files, packages, symbols, HTTP endpoints, jobs, and database tables.</td>
+              <td><code>blast_radius</code>, <code>get_execution_flow</code>, <code>codive web</code></td>
+            </tr>
+            <tr>
+              <td><code>graph_edges</code></td>
+              <td><code>WITHOUT ROWID</code> table keyed by <code>(source_id, target_id, kind)</code> storing edges, evidence, confidence, and source locations.</td>
+              <td><code>blast_radius</code>, <code>get_relationships</code>, <code>get_execution_flow</code></td>
+            </tr>
+            <tr>
               <td><code>decisions</code></td>
-              <td>Architectural decision records: topic, summary, created timestamp</td>
+              <td>Persistent architectural decision records: topic, summary, created timestamp.</td>
               <td><code>save_decision</code>, <code>get_decisions</code></td>
+            </tr>
+            <tr>
+              <td><code>telemetry</code></td>
+              <td>Local-only tool call counts and token-size estimates.</td>
+              <td><code>codive stats</code></td>
+            </tr>
+            <tr>
+              <td><code>meta</code></td>
+              <td>Index-wide metadata (extractor version, content generation, graph generation, graph env).</td>
+              <td>Incremental sync &amp; graph staleness checks</td>
+            </tr>
+            <tr>
+              <td><code>intent_log</code></td>
+              <td>Local query log used to refine intent ranking from accepted results.</td>
+              <td><code>codive ranker</code></td>
+            </tr>
+            <tr>
+              <td><code>symbol_usage</code></td>
+              <td>Local frequency counts of symbols surfaced during sessions.</td>
+              <td><code>codive ranker</code></td>
             </tr>
           </tbody>
         </table>
       </div>
 
       <h2 id="arch-sqlite">SQLite WAL Mode</h2>
-      <p>All connections use WAL (Write-Ahead Logging) mode for concurrent read/write safety:</p>
+      <p>All connections use WAL (Write-Ahead Logging) mode for concurrent read/write safety, with URL-escaped file URIs and a bounded pool (max 4 open, max 2 idle):</p>
       <div class="codeblock">
         <div class="codeblock-header"><span class="codeblock-lang">DSN parameters</span></div>
-        <pre>file:index.db?_pragma=journal_mode(WAL)
-             &_pragma=busy_timeout(10000)
+        <pre>file:index.db?_pragma=busy_timeout(10000)
+             &_pragma=journal_mode(WAL)
              &_pragma=synchronous(NORMAL)
-             &_pragma=cache_size(-64000)
-             &_pragma=foreign_keys(ON)</pre>
+             &_pragma=cache_size(-16000)
+             &_pragma=mmap_size(268435456)
+             &_pragma=temp_store(MEMORY)</pre>
       </div>
-      <p>This prevents the <code>database is locked (261)</code> error that occurs when multiple MCP clients connect simultaneously. Connection pool is bounded (max 4 open, max 2 idle) to prevent file descriptor exhaustion.</p>
+      <p>All MCP clients forward through a single per-user loopback daemon so each repository index has exactly one writer. On Unix and Windows, SQLite cache size is capped at 16 MB per connection to keep multi-repo daemon memory bounded.</p>
 
       <h2 id="arch-languages">Language Support</h2>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Language</th><th>Symbols Extracted</th><th>Build Manifests</th></tr></thead>
+          <thead><tr><th>Language</th><th>Symbols &amp; Parsing</th><th>Call Graph</th><th>Build Manifests Parsed</th></tr></thead>
           <tbody>
             <tr>
               <td>Go</td>
-              <td>structs, interfaces, functions, constants, type aliases</td>
-              <td><code>go.mod</code> dependencies</td>
+              <td><code>go/parser</code> + type checker (structs, interfaces, functions, methods, consts, types)</td>
+              <td>Type-checked</td>
+              <td>—</td>
             </tr>
             <tr>
               <td>Java / Spring Boot</td>
-              <td>classes, interfaces, records, methods, fields, annotations (<code>@RestController</code>, <code>@Service</code>, <code>@Bean</code>, <code>@Scheduled</code>, all HTTP mappings)</td>
+              <td>Pure-Go tree-sitter AST + line patterns (classes, interfaces, records, methods, fields, Spring/JPA/Security annotations; no JDK needed)</td>
+              <td>Declared-type + DI/interface dispatch</td>
               <td><code>pom.xml</code>, <code>build.gradle</code></td>
             </tr>
             <tr>
               <td>TypeScript / JavaScript</td>
-              <td>classes, interfaces, arrow functions, named exports, React components</td>
-              <td><code>package.json</code> dependencies</td>
+              <td>Line patterns (classes, interfaces, functions, exports)</td>
+              <td>Opt-in: <code>CODIVE_TREESITTER=1</code> (name-based)</td>
+              <td><code>package.json</code></td>
             </tr>
             <tr>
               <td>Python</td>
-              <td>classes, functions, decorators, dataclasses</td>
-              <td><code>requirements.txt</code>, <code>pyproject.toml</code></td>
+              <td>Line patterns (classes, functions, decorators)</td>
+              <td>Opt-in: <code>CODIVE_TREESITTER=1</code> (name-based)</td>
+              <td>—</td>
+            </tr>
+            <tr>
+              <td>C#</td>
+              <td>Line patterns (classes, interfaces, methods)</td>
+              <td>None yet</td>
+              <td>—</td>
             </tr>
             <tr>
               <td>Rust</td>
-              <td>structs, enums, traits, impl blocks, functions</td>
-              <td><code>Cargo.toml</code></td>
+              <td>Line patterns (structs, enums, traits, impl blocks, functions)</td>
+              <td>None yet</td>
+              <td>—</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p>All other file types — including C/C++ — are indexed for full-text search (<code>search_code</code>) but have no AST symbol extractor yet, so <code>find_symbol</code> and call-graph tools won't see declarations in them. Binary files, build artifacts, and vendor directories are automatically excluded. Want to add a parser for your language? See <a href="https://github.com/recscse/codive/blob/main/CONTRIBUTING.md" target="_blank" style="color: var(--accent);">CONTRIBUTING.md</a>.</p>
+      <p>All other file types — including C/C++, Kotlin, Ruby, PHP, shell, SQL, and YAML — are indexed for full-text search (<code>search_code</code>) only; <code>find_symbol</code> and call-graph tools do not extract declarations from them. Binary files, build artifacts, vendor directories, and secret files (<code>.env</code>, <code>*.pem</code>, <code>*.key</code>, etc.) are automatically excluded. Want to improve a parser? See <a href="https://github.com/recscse/codive/blob/main/CONTRIBUTING.md" target="_blank" style="color: var(--accent);">CONTRIBUTING.md</a>.</p>
 
       <!-- ── Build from source ── -->
       <h2 id="build">Building from Source</h2>

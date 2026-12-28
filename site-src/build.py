@@ -121,8 +121,8 @@ def main():
     shutil.copy(os.path.join(fonts, "geist", "files", "geist-latin-wght-normal.woff2"), os.path.join(assets, "fonts", "geist.woff2"))
     shutil.copy(os.path.join(fonts, "geist-mono", "files", "geist-mono-latin-wght-normal.woff2"), os.path.join(assets, "fonts", "geist-mono.woff2"))
 
-    write("index.html", page("index.html", "codive: know what breaks before your AI agent edits your code",
-                             "A local code graph and MCP server. See callers, affected files and tests for any Go change. One binary, no account.",
+    write("index.html", page("index.html", "codive: impact & architecture oracle for Go and Java/Spring Boot",
+                             "A local code graph and MCP server for Go and Java/Spring Boot. See callers, execution flow, blast radius, and tests before your AI agent edits code. One binary, no account.",
                              read("content", "home.html")))
 
     all_posts = posts()
