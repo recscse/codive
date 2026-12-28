@@ -715,7 +715,7 @@ func LoadGraph(ctx context.Context, database *sql.DB, limit int) (*GraphSnapshot
 	}, nil
 }
 
-const edgeColumns = "e.id, e.source_id, e.target_id, e.kind, e.evidence, e.location_file, e.location_line, e.confidence, e.metadata_json"
+const edgeColumns = "0 AS id, e.source_id, e.target_id, e.kind, e.evidence, e.location_file, e.location_line, e.confidence, e.metadata_json"
 
 type edgeQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
