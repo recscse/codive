@@ -170,17 +170,22 @@ func (p *proxy) readLoop(c net.Conn, gen int) {
 		if len(bytes.TrimSpace(b)) > 0 {
 			env := parseEnvelope(b)
 			if env.Method == "" && len(env.ID) > 0 {
-				p.mu.Lock()
 				id := string(env.ID)
+				p.mu.Lock()
 				swallowed := id == p.swallow
 				if swallowed {
 					p.swallow = ""
+					delete(p.pending, id)
 				}
-				delete(p.pending, id)
 				p.mu.Unlock()
 				if swallowed {
 					continue
 				}
+				p.writeOut(b)
+				p.mu.Lock()
+				delete(p.pending, id)
+				p.mu.Unlock()
+				continue
 			}
 			p.writeOut(b)
 		}
