@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.1](https://github.com/recscse/codive/compare/v1.6.0...v1.6.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **core:** compact graph_edges, fix DBPool race, and unblock Windows CI ([9fa7933](https://github.com/recscse/codive/commit/9fa7933531c7d94d89a745e792d75ef7161ebcf3))
+* **core:** compact graph_edges, fix DBPool race, unblock Windows CI, and update site ([6aeeeab](https://github.com/recscse/codive/commit/6aeeeabbdac6afee50260cfc7980d365cbf3d6fd))
+* **core:** harden path checks, drain daemon EOF, and speed up indexing/graph ([51ad2e3](https://github.com/recscse/codive/commit/51ad2e3775f978b68956569459aa30068093654f))
+* **core:** harden path checks, drain daemon EOF, and speed up indexing/graph ([23f526f](https://github.com/recscse/codive/commit/23f526f5c751734e1f8843bf4b50f1b7bdfb200e))
+
 ## [1.6.0](https://github.com/recscse/codive/compare/v1.5.0...v1.6.0) (2026-12-22)
 
 
