@@ -106,6 +106,7 @@ func printUsage() {
 	fmt.Printf("    %s  %s\n", ui.Bold.Sprint("--verbose  "), "Stream structured logs to stderr")
 	fmt.Printf("    %s  %s\n", ui.Bold.Sprint("--dry-run  "), "setup, init-rules, install-hooks: show changes without writing")
 	fmt.Printf("    %s  %s\n", ui.Bold.Sprint("--undo     "), "setup, init-rules, install-hooks: remove what codive added")
+	fmt.Printf("    %s  %s\n", ui.Bold.Sprint("--tests    "), "diff: list affected test files and suggested test commands")
 	fmt.Println()
 	fmt.Printf("  %s\n", ui.Dim.Sprint("Examples"))
 	fmt.Printf("    %s\n", ui.Dim.Sprint("codive setup"))
@@ -130,6 +131,7 @@ func main() {
 	verbose := false
 	dryRun := false
 	undo := false
+	showTests := false
 
 	baseRef := ""
 	for i := 1; i < len(os.Args); i++ {
@@ -152,6 +154,8 @@ func main() {
 			dryRun = true
 		case "--undo":
 			undo = true
+		case "--tests":
+			showTests = true
 		case "--no-color":
 			noColor = true
 		case "--json":
@@ -256,7 +260,7 @@ func main() {
 		if len(args) >= 2 {
 			targetDir = args[1]
 		}
-		if err := cmd.RunChanges(targetDir, asJSON, baseRef); err != nil {
+		if err := cmd.RunChangesWithOptions(targetDir, asJSON, baseRef, showTests); err != nil {
 			ui.Error(err.Error())
 			os.Exit(1)
 		}
