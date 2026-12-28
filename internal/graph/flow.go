@@ -476,7 +476,7 @@ func getNodeByID(ctx context.Context, database *sql.DB, id string) (*Node, error
 
 func getOutgoingEdges(ctx context.Context, database *sql.DB, sourceID string) ([]Edge, error) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT id, source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
+		SELECT 0 AS id, source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
 		FROM graph_edges WHERE source_id = ?;
 	`, sourceID)
 	if err != nil {
@@ -503,7 +503,7 @@ func getOutgoingEdges(ctx context.Context, database *sql.DB, sourceID string) ([
 
 func getIncomingEdges(ctx context.Context, database *sql.DB, targetID string) ([]Edge, error) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT id, source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
+		SELECT 0 AS id, source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
 		FROM graph_edges WHERE target_id = ?;
 	`, targetID)
 	if err != nil {

@@ -252,7 +252,9 @@ func (p *DBPool) CloseAll() {
 // SetDatabasePool makes the server use pool for the connections it resolves.
 // Connections in a shared pool stay open when the server closes.
 func (s *Server) SetDatabasePool(pool *DBPool) {
+	pool.mu.Lock()
 	pool.shared = true
+	pool.mu.Unlock()
 	s.pool = pool
 }
 
@@ -272,11 +274,11 @@ func (s *Server) PinWorkspace() { s.pinned = true }
 func (s *Server) Close() {
 	// Record feedback gathered so far before the databases close.
 	s.resolveIntents(context.Background(), true)
+	s.pool.mu.Lock()
+	defer s.pool.mu.Unlock()
 	if s.pool.shared {
 		return
 	}
-	s.pool.mu.Lock()
-	defer s.pool.mu.Unlock()
 	for dir, conn := range s.pool.m {
 		if conn != nil && conn != s.database {
 			_ = conn.Close()
@@ -600,7 +602,7 @@ func (s *Server) handleRequest(ctx context.Context, req JSONRPCRequest) *JSONRPC
 						"format": map[string]any{
 							"type":        "string",
 							"enum":        []string{"json", "text"},
-							"description": "'json' (default) returns the flow object; 'text' returns a readable trace with the evidence for each hop",
+							"description": "'json' (default) returns the flow object; 'text' returns a much smaller readable trace with the evidence for each hop (recommended for agents)",
 						},
 						"workspace_path": map[string]any{
 							"type":        "string",
@@ -646,7 +648,7 @@ func (s *Server) handleRequest(ctx context.Context, req JSONRPCRequest) *JSONRPC
 					"properties": map[string]any{
 						"limit": map[string]any{
 							"type":        "integer",
-							"description": "Maximum number of nodes to return (default 2000)",
+							"description": "Maximum number of nodes to return (default 100, keeping JSON responses complete within output limits)",
 						},
 						"workspace_path": map[string]any{
 							"type":        "string",
@@ -1115,7 +1117,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		return withGraphNote(&ToolCallResult{Content: []ContentItem{{Type: "text", Text: text}}}, st), nil
 
 	case "get_codebase_graph":
-		limit := 2000
+		limit := 100
 		if l, ok := args["limit"].(float64); ok && l > 0 {
 			limit = int(l)
 		}
@@ -1656,6 +1658,12 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 
 		topicTerms := strings.Fields(topic)
 		expanded := ranker.ExpandTerms(topicTerms)
+
+		// Cap synonym expansion so large repos do not trigger dozens of repeated scans.
+		maxExpanded := 5
+		if len(expanded) > maxExpanded {
+			expanded = expanded[:maxExpanded]
+		}
 
 		syms, _ := db.FindSymbols(ctx, targetDB, topic)
 		seenSym := make(map[string]bool)

@@ -58,7 +58,7 @@ type RepoStats struct {
 }
 
 // CurrentSchemaVersion is the latest database schema version.
-const CurrentSchemaVersion = 10
+const CurrentSchemaVersion = 11
 
 func sqliteDSN(dbPath string, mode string, busyTimeoutMs int) string {
 	if dbPath == ":memory:" {
@@ -370,6 +370,30 @@ var Migrations = []Migration{
 			UNIQUE(source_id, target_id, kind)
 		);
 		CREATE INDEX IF NOT EXISTS idx_ge_source ON graph_edges(source_id);
+		CREATE INDEX IF NOT EXISTS idx_ge_target ON graph_edges(target_id);
+		CREATE INDEX IF NOT EXISTS idx_ge_kind ON graph_edges(kind);
+		`,
+	},
+	{
+		Version:     11,
+		Description: "Rebuild graph_edges as WITHOUT ROWID with composite PRIMARY KEY to drop redundant rowid and autoindex",
+		SQL: `
+		CREATE TABLE graph_edges_new (
+			source_id TEXT NOT NULL,
+			target_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			evidence TEXT NOT NULL,
+			location_file TEXT NOT NULL DEFAULT '',
+			location_line INTEGER NOT NULL DEFAULT 0,
+			confidence REAL NOT NULL DEFAULT 1.0,
+			metadata_json TEXT NOT NULL DEFAULT '{}',
+			PRIMARY KEY (source_id, target_id, kind)
+		) WITHOUT ROWID;
+		INSERT OR IGNORE INTO graph_edges_new (source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json)
+		SELECT source_id, target_id, kind, evidence, location_file, location_line, confidence, metadata_json
+		FROM graph_edges;
+		DROP TABLE graph_edges;
+		ALTER TABLE graph_edges_new RENAME TO graph_edges;
 		CREATE INDEX IF NOT EXISTS idx_ge_target ON graph_edges(target_id);
 		CREATE INDEX IF NOT EXISTS idx_ge_kind ON graph_edges(kind);
 		`,
@@ -1616,11 +1640,39 @@ func FindTestsForDetailed(ctx context.Context, database *sql.DB, target string) 
 		}
 	}
 
-	for i := range results {
-		syms, _ := FindSymbolsInFile(ctx, database, results[i].TestFilePath)
-		for _, s := range syms {
-			if IsTestSymbol(s) {
-				results[i].TestNames = append(results[i].TestNames, fmt.Sprintf("%s (L%d)", s.Name, s.LineNumber))
+	if len(results) > 0 {
+		byFile := make(map[string][]SymbolRecord, len(results))
+		const chunkSize = 500
+		for start := 0; start < len(results); start += chunkSize {
+			end := start + chunkSize
+			if end > len(results) {
+				end = len(results)
+			}
+			placeholders := make([]string, end-start)
+			args := make([]any, end-start)
+			for i := start; i < end; i++ {
+				placeholders[i-start] = "?"
+				args[i-start] = results[i].TestFilePath
+			}
+			q := "SELECT file_path, name, kind, signature, line_number FROM symbols WHERE file_path IN (" +
+				strings.Join(placeholders, ",") + ") ORDER BY file_path, line_number;"
+			rows, err := database.QueryContext(ctx, q, args...)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var s SymbolRecord
+				if err := rows.Scan(&s.FilePath, &s.Name, &s.Kind, &s.Signature, &s.LineNumber); err == nil {
+					byFile[s.FilePath] = append(byFile[s.FilePath], s)
+				}
+			}
+			rows.Close()
+		}
+		for i := range results {
+			for _, s := range byFile[results[i].TestFilePath] {
+				if IsTestSymbol(s) {
+					results[i].TestNames = append(results[i].TestNames, fmt.Sprintf("%s (L%d)", s.Name, s.LineNumber))
+				}
 			}
 		}
 	}
