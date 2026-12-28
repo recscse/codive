@@ -116,11 +116,21 @@ func countServeLines(listing string) int {
 // recentSyncFailures counts the sync failures among the last logTailLines
 // lines of a log file and returns the latest one's error text.
 func recentSyncFailures(path string) (count int, latest string) {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, ""
 	}
-	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	defer f.Close()
+	const maxTailBytes = 64 << 10
+	if info, err := f.Stat(); err == nil && info.Size() > maxTailBytes {
+		_, _ = f.Seek(info.Size()-maxTailBytes, 0)
+	}
+	b := make([]byte, maxTailBytes)
+	n, err := f.Read(b)
+	if err != nil && n == 0 {
+		return 0, ""
+	}
+	lines := strings.Split(strings.TrimRight(string(b[:n]), "\n"), "\n")
 	if len(lines) > logTailLines {
 		lines = lines[len(lines)-logTailLines:]
 	}

@@ -223,14 +223,30 @@ func (p *DBPool) Remove(dir string) {
 func (p *DBPool) get(dir string) (*sql.DB, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	c, ok := p.m[dir]
+	c, ok := p.m[filepath.Clean(dir)]
 	return c, ok && c != nil
 }
 
 func (p *DBPool) put(dir string, database *sql.DB) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.m[dir] = database
+	p.m[filepath.Clean(dir)] = database
+}
+
+// CloseAll closes and removes every connection in the pool.
+func (p *DBPool) CloseAll() {
+	p.mu.Lock()
+	conns := make([]*sql.DB, 0, len(p.m))
+	for dir, c := range p.m {
+		if c != nil {
+			conns = append(conns, c)
+		}
+		delete(p.m, dir)
+	}
+	p.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 // SetDatabasePool makes the server use pool for the connections it resolves.
@@ -1067,7 +1083,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		if f, _ := args["format"].(string); f == "text" {
 			return withGraphNote(&ToolCallResult{Content: []ContentItem{{Type: "text", Text: graph.FormatFlow(flow)}}}, st), nil
 		}
-		outBytes, _ := json.MarshalIndent(flow, "", "  ")
+		outBytes, _ := json.MarshalIndent(flow, "", "")
 		return withGraphNote(&ToolCallResult{
 			Content: []ContentItem{{
 				Type: "text",
@@ -1114,7 +1130,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		if err != nil {
 			return nil, err
 		}
-		outBytes, _ := json.MarshalIndent(snapshot, "", "  ")
+		outBytes, _ := json.MarshalIndent(snapshot, "", "")
 		return withGraphNote(&ToolCallResult{
 			Content: []ContentItem{{
 				Type: "text",
@@ -1153,7 +1169,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		var filePaths []string
 		for p := range allFiles {
 			pNorm := filepath.ToSlash(p)
-			if filterNorm != "" && !strings.HasPrefix(pNorm, filterNorm) {
+			if filterNorm != "" && pNorm != filterNorm && !strings.HasPrefix(pNorm, filterNorm+"/") {
 				continue
 			}
 			if maxDepth > 0 {
@@ -1559,9 +1575,23 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		}
 		relPath = filepath.ToSlash(relPath)
 
+		fullPath, err := validateSafeRelPath(targetDir, relPath)
+		if err != nil {
+			return nil, err
+		}
+
+		// Key session deduplication by workspace + path + content stamp so an
+		// edited file (or a same-named file in another workspace) is never
+		// skipped, and failed calls never poison dedup state.
+		stamp := ""
+		if info, statErr := os.Stat(fullPath); statErr == nil && !info.IsDir() {
+			stamp = fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UTC().UnixNano())
+		}
+		sessionKey := filepath.Clean(targetDir) + "\x00" + relPath
+
 		force, _ := args["force"].(bool)
-		if !force && s.session != nil {
-			if seen, firstTurn := s.session.CheckAndRecordFile(relPath); seen {
+		if !force && s.session != nil && stamp != "" {
+			if seen, firstTurn := s.session.CheckAndRecordFileStamped(sessionKey, stamp); seen {
 				return &ToolCallResult{
 					Content: []ContentItem{{
 						Type: "text",
@@ -1569,16 +1599,10 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 					}},
 				}, nil
 			}
-		} else if s.session != nil {
-			s.session.CheckAndRecordFile(relPath)
 		}
 
 		s.ensureFreshSymbols(ctx, targetDB, targetDir, relPath)
 
-		fullPath, err := validateSafeRelPath(targetDir, relPath)
-		if err != nil {
-			return nil, err
-		}
 		contentBytes, err := os.ReadFile(fullPath)
 		if err != nil {
 			ftsContent, ftsErr := db.GetFileContent(ctx, targetDB, relPath)
@@ -1586,6 +1610,9 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 				return nil, fmt.Errorf("cannot read file %s: %w", relPath, err)
 			}
 			contentBytes = []byte(ftsContent)
+		}
+		if s.session != nil && (force || stamp == "") {
+			s.session.CheckAndRecordFileStamped(sessionKey, stamp)
 		}
 
 		// The alternative to an outline is reading the file, so the file's
@@ -1813,7 +1840,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 			if seenFile[f] {
 				return
 			}
-			if strings.Contains(f, "_test.") || strings.Contains(f, ".spec.") || strings.Contains(f, ".test.") {
+			if db.IsTestPath(f) {
 				return
 			}
 			seenFile[f] = true
@@ -1838,18 +1865,24 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 
 		if len(candidateFiles) > 0 {
 			sb.WriteString("## 📄 Structural File Skeletons\n\n")
-			for i, f := range candidateFiles {
-				if i >= 3 {
+			shown := 0
+			for _, f := range candidateFiles {
+				if shown >= 3 {
 					break
 				}
-				fullPath := filepath.Join(targetDir, filepath.FromSlash(f))
+				fullPath, err := validateSafeRelPath(targetDir, f)
+				if err != nil {
+					continue
+				}
 				content, err := os.ReadFile(fullPath)
 				if err != nil {
 					continue
 				}
 				lang := scanner.DetectLanguage(f)
-				skel := symbols.GenerateSkeleton(f, lang, content, nil)
+				fileSyms, _ := db.FindSymbolsInFile(ctx, targetDB, f)
+				skel := symbols.GenerateSkeleton(f, lang, content, fileSyms)
 				sb.WriteString(fmt.Sprintf("```\n%s\n```\n\n", skel))
+				shown++
 			}
 		}
 
@@ -2130,7 +2163,7 @@ func validateSafeRelPath(rootDir string, relPath string) (string, error) {
 	if scanner.IsSecretPath(cleanRel) {
 		return "", fmt.Errorf("refusing to read %s: the file name suggests it contains credentials", relPath)
 	}
-	if strings.HasPrefix(cleanRel, "..") || strings.Contains(cleanRel, filepath.FromSlash("/../")) {
+	if cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(os.PathSeparator)) || strings.Contains(cleanRel, filepath.FromSlash("/../")) {
 		return "", fmt.Errorf("directory traversal outside repository boundary is prohibited: %s", relPath)
 	}
 	absRoot, err := filepath.Abs(rootDir)
@@ -2197,7 +2230,7 @@ func (s *Server) ensureFreshSymbols(ctx context.Context, database *sql.DB, rootD
 		}
 		return false
 	}
-	if statErr != nil || info.IsDir() {
+	if statErr != nil || info.IsDir() || info.Size() > scanner.MaxFileSize {
 		return false
 	}
 

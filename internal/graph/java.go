@@ -166,11 +166,59 @@ type javaAnalyzer struct {
 
 // javaParseCache keeps parsed files across graph builds in a long-running
 // server, keyed by root and path, valid while the content hash is unchanged.
-var javaParseCache sync.Map // string -> javaCacheEntry
+const maxJavaCacheEntries = 20000
+
+var (
+	javaParseCache sync.Map // string -> javaCacheEntry
+	javaCacheMu    sync.Mutex
+	javaCacheCount int
+)
 
 type javaCacheEntry struct {
 	hash string
 	file *parse.JavaFile
+}
+
+// EvictJavaCache removes cached parsed Java ASTs belonging to rootDir so a
+// long-running daemon releases memory when an idle repository is closed.
+func EvictJavaCache(rootDir string) {
+	prefix := rootDir + "\x00"
+	removed := 0
+	javaParseCache.Range(func(k, _ any) bool {
+		if ks, ok := k.(string); ok && strings.HasPrefix(ks, prefix) {
+			javaParseCache.Delete(k)
+			removed++
+		}
+		return true
+	})
+	if removed > 0 {
+		javaCacheMu.Lock()
+		javaCacheCount = max(0, javaCacheCount-removed)
+		javaCacheMu.Unlock()
+	}
+}
+
+func storeJavaCache(key string, entry javaCacheEntry) {
+	if _, existed := javaParseCache.Swap(key, entry); existed {
+		return
+	}
+	javaCacheMu.Lock()
+	javaCacheCount++
+	over := javaCacheCount > maxJavaCacheEntries
+	if over {
+		javaCacheCount = 0
+	}
+	javaCacheMu.Unlock()
+	if over {
+		javaParseCache.Range(func(k, _ any) bool {
+			javaParseCache.Delete(k)
+			return true
+		})
+		javaParseCache.Store(key, entry)
+		javaCacheMu.Lock()
+		javaCacheCount = 1
+		javaCacheMu.Unlock()
+	}
 }
 
 // parseJavaFiles parses the indexed Java files, in parallel, reusing cached
@@ -213,7 +261,7 @@ func parseJavaFiles(rootDir string, allFiles map[string]db.FileRecord) []*javaUn
 					continue
 				}
 				if rec.ContentHash != "" {
-					javaParseCache.Store(key, javaCacheEntry{hash: rec.ContentHash, file: f})
+					storeJavaCache(key, javaCacheEntry{hash: rec.ContentHash, file: f})
 				}
 				units[i] = &javaUnit{path: p, file: f}
 			}

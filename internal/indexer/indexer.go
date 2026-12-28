@@ -36,8 +36,7 @@ type Extracted struct {
 // ParseFile extracts a file's symbols and their search terms. Every writer of
 // the index uses it, so the two never disagree.
 func ParseFile(relPath, language string, content []byte) ([]db.SymbolRecord, []db.SymbolTerms) {
-	syms, _ := symbols.ExtractSymbols(relPath, language, content)
-	return syms, symbols.SearchTerms(language, content, syms)
+	return symbols.ExtractSymbolsAndTerms(relPath, language, content)
 }
 
 // Extract reads and parses a changed-file set in parallel for incremental updates.

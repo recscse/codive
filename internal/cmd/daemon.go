@@ -220,7 +220,9 @@ func (h *host) closeEntry(e *repoEntry) {
 	if e.cancel != nil {
 		e.cancel()
 	}
+	graph.EvictJavaCache(e.root)
 	if e.db != nil {
+		graph.CancelBuild(e.db)
 		h.pool.Remove(e.root)
 		_ = e.db.Close()
 	}
@@ -238,6 +240,8 @@ func (h *host) closeAll() {
 	for _, e := range entries {
 		h.closeEntry(e)
 	}
+	// Close any extra database handles opened via workspace_path tool args.
+	h.pool.CloseAll()
 }
 
 // freshness brings the index of dir up to date for a tool call, waiting only a

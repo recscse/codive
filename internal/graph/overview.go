@@ -54,6 +54,23 @@ var symbolNodeKinds = map[NodeKind]bool{
 // IsStale reports whether the graph is missing or out of date relative to the
 // file index, without rebuilding it.
 func IsStale(ctx context.Context, database *sql.DB) (bool, error) {
+	storedGen, err := db.GetMeta(ctx, database, graphGenerationKey)
+	if err != nil {
+		return false, err
+	}
+	if storedGen != "" {
+		curGen, err := db.GetMeta(ctx, database, db.ContentGenerationKey)
+		if err != nil {
+			return false, err
+		}
+		storedEnv, err := db.GetMeta(ctx, database, graphEnvKey)
+		if err != nil {
+			return false, err
+		}
+		if curGen != "" {
+			return storedGen != curGen || storedEnv != currentGraphEnv(), nil
+		}
+	}
 	allFiles, err := db.GetAllFiles(ctx, database)
 	if err != nil {
 		return false, fmt.Errorf("failed to retrieve files: %w", err)

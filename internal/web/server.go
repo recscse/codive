@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/recscse/codive/internal/scanner"
 	"github.com/recscse/codive/internal/ui"
 )
 
@@ -118,14 +119,47 @@ func handleSnippet(targetDir string) http.HandlerFunc {
 			return
 		}
 
-		cleanRel := filepath.Clean(filepath.ToSlash(relPath))
-		if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
+		cleanRel := filepath.Clean(filepath.FromSlash(relPath))
+		if filepath.IsAbs(cleanRel) || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(os.PathSeparator)) {
 			http.Error(w, "invalid path traversal", http.StatusBadRequest)
 			return
 		}
+		if scanner.IsSecretPath(cleanRel) {
+			http.Error(w, "forbidden file", http.StatusForbidden)
+			return
+		}
 
-		absPath := filepath.Join(targetDir, filepath.FromSlash(cleanRel))
-		f, err := os.Open(absPath)
+		absRoot, err := filepath.Abs(targetDir)
+		if err != nil {
+			http.Error(w, "invalid repository root", http.StatusInternalServerError)
+			return
+		}
+		resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+		if err != nil {
+			http.Error(w, "invalid repository root", http.StatusInternalServerError)
+			return
+		}
+		absPath := filepath.Join(absRoot, cleanRel)
+		resolvedPath, err := filepath.EvalSymlinks(absPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				http.Error(w, fmt.Sprintf("file not found: %v", err), http.StatusNotFound)
+				return
+			}
+			http.Error(w, "invalid path", http.StatusBadRequest)
+			return
+		}
+		relResolved, err := filepath.Rel(resolvedRoot, resolvedPath)
+		if err != nil || relResolved == ".." || strings.HasPrefix(relResolved, ".."+string(os.PathSeparator)) {
+			http.Error(w, "invalid path traversal", http.StatusBadRequest)
+			return
+		}
+		if scanner.IsSecretPath(relResolved) {
+			http.Error(w, "forbidden file", http.StatusForbidden)
+			return
+		}
+
+		f, err := os.Open(resolvedPath)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("file not found: %v", err), http.StatusNotFound)
 			return

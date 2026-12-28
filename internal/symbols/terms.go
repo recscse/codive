@@ -1,6 +1,8 @@
 package symbols
 
 import (
+	"go/parser"
+	"go/token"
 	"regexp"
 	"sort"
 	"strings"
@@ -93,6 +95,28 @@ func QueryTerms(q string) []string {
 	return out
 }
 
+// ExtractSymbolsAndTerms extracts both symbols and search terms for a file,
+// parsing Go source files once instead of twice.
+func ExtractSymbolsAndTerms(relPath, language string, content []byte) ([]db.SymbolRecord, []db.SymbolTerms) {
+	if language == "Go" {
+		fset := token.NewFileSet()
+		if node, err := parser.ParseFile(fset, relPath, content, parser.ParseComments); err == nil {
+			syms := extractGoSymbolsFromAST(relPath, fset, node)
+			if len(syms) == 0 {
+				return syms, nil
+			}
+			ext := &extentFinder{
+				language: language,
+				lines:    strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n"),
+				goExt:    goExtentsFromAST(fset, node),
+			}
+			return syms, searchTermsWithExtent(ext, syms)
+		}
+	}
+	syms, _ := ExtractSymbols(relPath, language, content)
+	return syms, SearchTerms(language, content, syms)
+}
+
 // SearchTerms builds the symbol search entries for one file's symbols: for
 // each definition, the words of its name; of its signature and leading doc
 // comment; and of its body, comments included. Words inside a body are what
@@ -102,7 +126,10 @@ func SearchTerms(language string, content []byte, syms []db.SymbolRecord) []db.S
 	if len(syms) == 0 {
 		return nil
 	}
-	ext := newExtentFinder(language, content)
+	return searchTermsWithExtent(newExtentFinder(language, content), syms)
+}
+
+func searchTermsWithExtent(ext *extentFinder, syms []db.SymbolRecord) []db.SymbolTerms {
 	decls := make([]int, 0, len(syms))
 	for _, s := range syms {
 		decls = append(decls, s.LineNumber)

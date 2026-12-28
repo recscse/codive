@@ -83,3 +83,21 @@ func TestMCPSessionDeduplication(t *testing.T) {
 		t.Errorf("expected force=true to return full skeleton, got:\n%s", text3)
 	}
 }
+
+func TestSessionTrackerStampedInvalidation(t *testing.T) {
+	st := NewSessionTracker()
+	st.NextTurn()
+	if seen, _ := st.CheckAndRecordFileStamped("/repo\x00main.go", "100:1"); seen {
+		t.Fatal("first seen should be false")
+	}
+	st.NextTurn()
+	if seen, turn := st.CheckAndRecordFileStamped("/repo\x00main.go", "100:1"); !seen || turn != 1 {
+		t.Fatalf("same stamp should hit turn 1, got seen=%v turn=%d", seen, turn)
+	}
+	if seen, _ := st.CheckAndRecordFileStamped("/other\x00main.go", "100:1"); seen {
+		t.Fatal("different workspace with same relative path must not collide")
+	}
+	if seen, _ := st.CheckAndRecordFileStamped("/repo\x00main.go", "120:2"); seen {
+		t.Fatal("updated file stamp must invalidate dedup")
+	}
+}

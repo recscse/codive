@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,15 +60,42 @@ type RepoStats struct {
 // CurrentSchemaVersion is the latest database schema version.
 const CurrentSchemaVersion = 10
 
+func sqliteDSN(dbPath string, mode string, busyTimeoutMs int) string {
+	if dbPath == ":memory:" {
+		return dbPath
+	}
+	slash := filepath.ToSlash(dbPath)
+	// Preserve Windows drive letters (C:/...) as /C:/... inside file: URIs.
+	if len(slash) >= 2 && slash[1] == ':' {
+		slash = "/" + slash
+	}
+	u := url.URL{Scheme: "file", Path: slash}
+	q := url.Values{}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "synchronous(NORMAL)")
+	// 16 MB per connection keeps multi-repo daemon memory bounded while still
+	// caching hot FTS/graph pages.
+	q.Add("_pragma", "cache_size(-16000)")
+	q.Add("_pragma", "mmap_size(268435456)")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // Open initializes and opens the SQLite database at dbPath, creating parent dirs and migrating schema.
 func Open(dbPath string) (*sql.DB, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
-		return nil, fmt.Errorf("failed to create db directory: %w", err)
+	if dbPath != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
+			return nil, fmt.Errorf("failed to create db directory: %w", err)
+		}
+		ignoreIndexDir(filepath.Dir(dbPath))
 	}
-	ignoreIndexDir(filepath.Dir(dbPath))
 
-	// Modernc sqlite supports DSN query parameters for busy_timeout, journal_mode, and sync
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-64000)&_pragma=mmap_size(268435456)&_pragma=temp_store(MEMORY)", filepath.ToSlash(dbPath))
+	dsn := sqliteDSN(dbPath, "", 10000)
 
 	database, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -75,8 +103,13 @@ func Open(dbPath string) (*sql.DB, error) {
 	}
 
 	// Limit idle connections to prevent holding lock during restarts
-	database.SetMaxOpenConns(4)
-	database.SetMaxIdleConns(2)
+	if dbPath == ":memory:" {
+		database.SetMaxOpenConns(1)
+		database.SetMaxIdleConns(1)
+	} else {
+		database.SetMaxOpenConns(4)
+		database.SetMaxIdleConns(2)
+	}
 	database.SetConnMaxLifetime(10 * time.Minute)
 
 	// Ensure WAL & busy timeout with retry if another process is briefly finishing
@@ -95,7 +128,27 @@ func Open(dbPath string) (*sql.DB, error) {
 		return nil, fmt.Errorf("database schema migration failed: %w\nSuggestion: run 'codive init' to rebuild the index from scratch", err)
 	}
 
+	// Ensure performance index on graph_nodes(label) for ResolveNodeRef,
+	// AnalyzeBlastStored, and CallResolutions without forcing a schema bump.
+	_, _ = database.Exec("CREATE INDEX IF NOT EXISTS idx_gn_label ON graph_nodes(label);")
+	ensureContentGenerationTriggers(database)
+
 	return database, nil
+}
+
+// ensureContentGenerationTriggers keeps meta[content_generation] accurate
+// across all writers (ApplyIndexChanges, IndexReplaceWriter, SaveFiles,
+// DeleteFiles, or direct SQL) while ignoring mtime-only MetadataOnly updates.
+func ensureContentGenerationTriggers(database *sql.DB) {
+	bump := fmt.Sprintf(`INSERT INTO meta (key, value) VALUES ('%s', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT);`, ContentGenerationKey)
+	_, _ = database.Exec(`
+		CREATE TRIGGER IF NOT EXISTS trg_files_gen_ins AFTER INSERT ON files BEGIN ` + bump + ` END;
+		CREATE TRIGGER IF NOT EXISTS trg_files_gen_del AFTER DELETE ON files BEGIN ` + bump + ` END;
+		DROP TRIGGER IF EXISTS trg_files_gen_upd;
+		CREATE TRIGGER trg_files_gen_upd AFTER UPDATE OF language, size_bytes, content_hash ON files
+		WHEN OLD.language IS NOT NEW.language OR OLD.size_bytes IS NOT NEW.size_bytes OR OLD.content_hash IS NOT NEW.content_hash
+		BEGIN ` + bump + ` END;
+	`)
 }
 
 // ignoreIndexDir makes a .codive directory ignore itself in git by giving it
@@ -123,7 +176,7 @@ func OpenRaw(dbPath string) (*sql.DB, error) {
 
 // OpenReadOnly opens SQLite in read-only mode with fast-path connection settings (no migration or write locks).
 func OpenReadOnly(dbPath string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-64000)&_pragma=mmap_size(268435456)&_pragma=temp_store(MEMORY)", filepath.ToSlash(dbPath))
+	dsn := sqliteDSN(dbPath, "ro", 5000)
 	database, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open read-only sqlite database: %w", err)
@@ -502,16 +555,23 @@ func GetStats(ctx context.Context, database *sql.DB) (*RepoStats, error) {
 	return stats, nil
 }
 
+var timestampLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02 15:04:05.999999999 -0700 MST",
+	"2006-01-02 15:04:05.999999999+00:00",
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02 15:04:05",
+}
+
+// ContentGenerationKey is incremented in meta by SQLite triggers whenever
+// indexed file contents or the set of indexed paths changes (never on
+// mtime-only MetadataOnly updates). That lets graph staleness checks run in
+// O(1) instead of scanning all files.
+const ContentGenerationKey = "content_generation"
+
 func parseTimestamp(val string) time.Time {
-	layouts := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02 15:04:05.999999999 -0700 MST",
-		"2006-01-02 15:04:05.999999999+00:00",
-		"2006-01-02 15:04:05.999999999",
-		"2006-01-02 15:04:05",
-	}
-	for _, layout := range layouts {
+	for _, layout := range timestampLayouts {
 		if t, err := time.Parse(layout, val); err == nil {
 			return t
 		}
@@ -1138,13 +1198,33 @@ func SearchFTS(ctx context.Context, database *sql.DB, query string, limit int) (
 		return nil, err
 	}
 
-	// Apply Symbol-Boost: prioritize files where the query matches an actual symbol definition
-	for i := range results {
-		var count int
-		row := database.QueryRowContext(ctx, `SELECT COUNT(1) FROM symbols WHERE file_path = ? AND name LIKE ? ESCAPE '\' LIMIT 1;`, results[i].Path, "%"+escapeLike(query)+"%")
-		_ = row.Scan(&count)
-		if count > 0 {
-			results[i].Rank -= 10.0
+	// Apply Symbol-Boost in a single batched query instead of one query per result.
+	if len(results) > 0 {
+		args := make([]any, 0, len(results)+1)
+		for _, r := range results {
+			args = append(args, r.Path)
+		}
+		args = append(args, "%"+escapeLike(query)+"%")
+		placeholders := strings.Repeat("?,", len(results))
+		placeholders = placeholders[:len(placeholders)-1]
+		boostRows, bErr := database.QueryContext(ctx,
+			`SELECT DISTINCT file_path FROM symbols WHERE file_path IN (`+placeholders+`) AND name LIKE ? ESCAPE '\';`,
+			args...,
+		)
+		if bErr == nil {
+			boosted := make(map[string]bool)
+			for boostRows.Next() {
+				var p string
+				if boostRows.Scan(&p) == nil {
+					boosted[p] = true
+				}
+			}
+			boostRows.Close()
+			for i := range results {
+				if boosted[results[i].Path] {
+					results[i].Rank -= 10.0
+				}
+			}
 		}
 	}
 
@@ -1302,15 +1382,13 @@ func FindCallersPage(ctx context.Context, database *sql.DB, symbol string, limit
 		limit = 30
 	}
 
-	declSyms, err := FindSymbols(ctx, database, symbol)
+	declSyms, err := FindSymbolsByName(ctx, database, symbol)
 	if err != nil {
 		return nil, err
 	}
-	declSites := make(map[string]bool)
+	declSites := make(map[string]bool, len(declSyms))
 	for _, s := range declSyms {
-		if s.Name == symbol {
-			declSites[fmt.Sprintf("%s:%d", s.FilePath, s.LineNumber)] = true
-		}
+		declSites[fmt.Sprintf("%s:%d", s.FilePath, s.LineNumber)] = true
 	}
 
 	// Filtering happens during the scan (rather than over-fetching references
@@ -1645,9 +1723,12 @@ func testFilesMentioning(ctx context.Context, database *sql.DB, name string, ski
 
 // FindCallees locates symbols declared in the codebase that are referenced inside the given symbol's definition.
 func FindCallees(ctx context.Context, database *sql.DB, symbol string) ([]SymbolRecord, error) {
-	syms, err := FindSymbols(ctx, database, symbol)
+	syms, err := FindSymbolsByName(ctx, database, symbol)
 	if err != nil || len(syms) == 0 {
-		return nil, fmt.Errorf("symbol '%s' not found", symbol)
+		syms, err = FindSymbols(ctx, database, symbol)
+		if err != nil || len(syms) == 0 {
+			return nil, fmt.Errorf("symbol '%s' not found", symbol)
+		}
 	}
 
 	targetSym := syms[0]
@@ -2122,7 +2203,8 @@ func FindFiles(ctx context.Context, database *sql.DB, pattern string, limit int)
 
 	var sqlPattern string
 	if strings.Contains(clean, "*") || strings.Contains(clean, "?") {
-		sqlPattern = strings.ReplaceAll(clean, "*", "%")
+		escaped := escapeLike(clean)
+		sqlPattern = strings.ReplaceAll(escaped, "*", "%")
 		sqlPattern = strings.ReplaceAll(sqlPattern, "?", "_")
 	} else {
 		sqlPattern = "%" + escapeLike(clean) + "%"

@@ -150,12 +150,13 @@ func (s *Server) readSymbol(ctx context.Context, targetDB *sql.DB, targetDir str
 	force, _ := args["force"].(bool)
 	var sb strings.Builder
 	rawTokens := 0
+	countedRawFiles := make(map[string]bool)
 	shown := matches[:min(limit, len(matches))]
 	for i, m := range shown {
 		if i > 0 {
 			sb.WriteString("\n")
 		}
-		symKey := fmt.Sprintf("%s:%s:%d", m.FilePath, m.Name, m.LineNumber)
+		symKey := fmt.Sprintf("%s:%s:%s:%d", targetDir, m.FilePath, m.Name, m.LineNumber)
 		dedup, _ := args["dedup"].(bool)
 		if dedup && !force && s.session != nil {
 			if seen, firstTurn := s.session.CheckAndRecordSymbol(symKey); seen {
@@ -165,7 +166,11 @@ func (s *Server) readSymbol(ctx context.Context, targetDB *sql.DB, targetDir str
 		} else if s.session != nil {
 			s.session.CheckAndRecordSymbol(symKey)
 		}
-		rawTokens += writeDefinition(&sb, m, files)
+		fileRaw := writeDefinition(&sb, m, files)
+		if !countedRawFiles[m.FilePath] {
+			countedRawFiles[m.FilePath] = true
+			rawTokens += fileRaw
+		}
 	}
 	if len(matches) > len(shown) {
 		sb.WriteString(fmt.Sprintf("\n%d more definition(s) named `%s` — pass `path` (or `Type.%s`) to pick one:\n", len(matches)-len(shown), sq.name, sq.name))

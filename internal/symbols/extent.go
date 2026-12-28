@@ -92,6 +92,10 @@ func goExtents(content []byte) map[int][2]int {
 	if err != nil {
 		return nil
 	}
+	return goExtentsFromAST(fset, file)
+}
+
+func goExtentsFromAST(fset *token.FileSet, file *ast.File) map[int][2]int {
 	line := func(p token.Pos) int { return fset.Position(p).Line }
 	startWithDoc := func(doc *ast.CommentGroup, pos token.Pos) int {
 		if doc != nil {
