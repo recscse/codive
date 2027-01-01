@@ -206,11 +206,20 @@ type DBPool struct {
 // NewDBPool returns an empty pool for SetDatabasePool.
 func NewDBPool() *DBPool { return &DBPool{m: make(map[string]*sql.DB), shared: true} }
 
-// Put registers an open database for dir. The pool does not close it.
+// Put registers an open database for dir. The pool does not close it. A
+// different connection already registered for dir (one a server opened on
+// demand for a workspace_path argument) is closed, since nothing else tracks
+// it and leaving it open would keep a second writer on the same index.
 func (p *DBPool) Put(dir string, database *sql.DB) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.m[filepath.Clean(dir)] = database
+	key := filepath.Clean(dir)
+	old := p.m[key]
+	p.m[key] = database
+	p.mu.Unlock()
+	if old != nil && old != database {
+		db.UnregisterRoot(old)
+		_ = old.Close()
+	}
 }
 
 // Remove forgets the connection for dir.
@@ -227,10 +236,20 @@ func (p *DBPool) get(dir string) (*sql.DB, bool) {
 	return c, ok && c != nil
 }
 
-func (p *DBPool) put(dir string, database *sql.DB) {
+// getOrPut returns the connection already registered for dir, if any, and
+// otherwise registers database. The caller closes database when it isn't the
+// one returned. Opening a database runs migrations, so it is done outside the
+// pool's lock, and two sessions resolving the same workspace at once must end
+// up sharing one handle rather than each keeping a writer of its own.
+func (p *DBPool) getOrPut(dir string, database *sql.DB) (*sql.DB, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.m[filepath.Clean(dir)] = database
+	key := filepath.Clean(dir)
+	if c, ok := p.m[key]; ok && c != nil {
+		return c, false
+	}
+	p.m[key] = database
+	return database, true
 }
 
 // CloseAll closes and removes every connection in the pool.
@@ -288,7 +307,11 @@ func (s *Server) Close() {
 	}
 }
 
-func (s *Server) getDBForPath(targetPath string) (*sql.DB, string, error) {
+// getDBForPath resolves the workspace for a tool call and returns its index.
+// ctx bounds an on-demand first index of the workspace, so a call on a large
+// unindexed repository ends at the tool-call deadline instead of blocking the
+// session until the whole repository is indexed.
+func (s *Server) getDBForPath(ctx context.Context, targetPath string) (*sql.DB, string, error) {
 	searchDir := s.rootDir
 	if strings.TrimSpace(targetPath) != "" {
 		if s.pinned && !filepath.IsAbs(targetPath) {
@@ -337,18 +360,36 @@ func (s *Server) getDBForPath(targetPath string) (*sql.DB, string, error) {
 			return nil, searchDir, err
 		}
 		resolvedDir = searchDir
-		dbPath := filepath.Join(resolvedDir, ".codive", "index.db")
-		_ = os.MkdirAll(filepath.Dir(dbPath), 0755)
+		indexDir := filepath.Join(resolvedDir, ".codive")
+		dbPath := filepath.Join(indexDir, "index.db")
+		_, statErr := os.Stat(indexDir)
+		createdIndexDir := os.IsNotExist(statErr)
 
 		dbConn, openErr := db.Open(dbPath)
-		if openErr == nil {
-			if _, err := indexer.Rebuild(context.Background(), dbConn, resolvedDir, nil); err != nil {
-				dbConn.Close()
-				return nil, resolvedDir, fmt.Errorf("failed to auto-index %s: %w", resolvedDir, err)
-			}
-			s.pool.put(resolvedDir, dbConn)
-			return dbConn, resolvedDir, nil
+		if openErr != nil {
+			return nil, resolvedDir, fmt.Errorf("failed to create an index for %s: %w", resolvedDir, openErr)
 		}
+		if _, err := indexer.Rebuild(ctx, dbConn, resolvedDir, nil); err != nil {
+			db.UnregisterRoot(dbConn)
+			_ = dbConn.Close()
+			// A rebuild that didn't commit leaves an index.db with no files in
+			// it; left behind, the next call would find it and answer from an
+			// empty index. Remove what this call created.
+			if createdIndexDir {
+				_ = os.RemoveAll(indexDir)
+			} else {
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					_ = os.Remove(dbPath + suffix)
+				}
+			}
+			return nil, resolvedDir, fmt.Errorf("failed to auto-index %s (run `codive init %s` to index it outside a tool call): %w", resolvedDir, resolvedDir, err)
+		}
+		if existing, added := s.pool.getOrPut(resolvedDir, dbConn); !added {
+			db.UnregisterRoot(dbConn)
+			_ = dbConn.Close()
+			return existing, resolvedDir, nil
+		}
+		return dbConn, resolvedDir, nil
 	}
 
 	if resolvedDir != "" {
@@ -368,7 +409,12 @@ func (s *Server) getDBForPath(targetPath string) (*sql.DB, string, error) {
 		return nil, absPath, fmt.Errorf("failed to open database for %s: %w", absPath, err)
 	}
 
-	s.pool.put(absPath, dbConn)
+	if existing, added := s.pool.getOrPut(absPath, dbConn); !added {
+		// Another session opened it first; share that handle.
+		db.UnregisterRoot(dbConn)
+		_ = dbConn.Close()
+		return existing, absPath, nil
+	}
 
 	return dbConn, absPath, nil
 }
@@ -1038,7 +1084,7 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		}
 	}
 	wsPath, _ := args["workspace_path"].(string)
-	targetDB, targetDir, err := s.getDBForPath(wsPath)
+	targetDB, targetDir, err := s.getDBForPath(ctx, wsPath)
 	if err != nil {
 		return nil, err
 	}

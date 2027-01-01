@@ -163,7 +163,7 @@ func (l *learner) due(flush bool) []*pendingIntent {
 func (s *Server) resolveIntents(ctx context.Context, flush bool) {
 	retrain := make(map[*sql.DB]bool)
 	for _, p := range s.learn.due(flush) {
-		database, _, err := s.getDBForPath(p.dir)
+		database, _, err := s.getDBForPath(ctx, p.dir)
 		if err != nil {
 			continue
 		}

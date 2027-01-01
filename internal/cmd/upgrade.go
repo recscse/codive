@@ -145,10 +145,14 @@ func (u *upgrader) run(currentVersion string) error {
 
 	// Integrity check against the release's published checksum. This catches
 	// corrupted or truncated downloads; it can't prove authenticity, since
-	// the checksum comes from the same release.
+	// the checksum comes from the same release. Every release publishes one,
+	// and install.sh and install.ps1 refuse a download they can't verify, so
+	// the upgrade refuses too rather than installing an unchecked binary.
 	switch expected, err := fetchChecksum(u.dlClient, downloadURL+".sha256"); {
 	case err != nil:
-		ui.Warning(fmt.Sprintf("No checksum published for %s (%v); the download could not be verified.", assetName, err))
+		ui.Warning(fmt.Sprintf("Could not get the published checksum for %s (%v).", assetName, err))
+		manualInstallHelp()
+		return fmt.Errorf("cannot verify %s: no checksum could be fetched; nothing was changed", assetName)
 	case !checksumMatches(bodyBytes, expected):
 		return fmt.Errorf("checksum mismatch for %s: download is corrupted or was tampered with; nothing was changed", assetName)
 	default:
