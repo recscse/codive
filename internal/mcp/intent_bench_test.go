@@ -73,7 +73,7 @@ func TestRunIntentBenchmark(t *testing.T) {
 	indexForTest(t, dir)
 	server := NewServer(dir, nil, "test")
 	defer server.Close()
-	database, _, err := server.getDBForPath(dir)
+	database, _, err := server.getDBForPath(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestLearnFromHistory(t *testing.T) {
 	indexForTest(t, dir)
 	server := NewServer(dir, nil, "test")
 	defer server.Close()
-	database, _, err := server.getDBForPath(dir)
+	database, _, err := server.getDBForPath(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

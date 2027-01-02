@@ -248,15 +248,15 @@ func TestUpgradeRejectsChecksumMismatch(t *testing.T) {
 	}
 }
 
-func TestUpgradeToleratesMissingChecksumFile(t *testing.T) {
+func TestUpgradeRefusesMissingChecksumFile(t *testing.T) {
 	asset := assetFor("linux", "amd64", "v9.9.9")
 	rel := &fakeRelease{tag: "v9.9.9", archive: makeArchive(t, "linux", []byte("NEW")), checksum: "none"}
 	u, exe := newTestUpgrader(t, rel.server(t, asset), "linux", "amd64")
-	if err := u.run("v1.2.0"); err != nil {
-		t.Fatal(err)
+	if err := u.run("v1.2.0"); err == nil || !strings.Contains(err.Error(), "cannot verify") {
+		t.Fatalf("want a refusal to install an unverified download, got %v", err)
 	}
-	if readFile(t, exe) != "NEW" {
-		t.Error("binary not upgraded")
+	if readFile(t, exe) != "OLD" {
+		t.Error("working binary was replaced by an unverified download")
 	}
 }
 

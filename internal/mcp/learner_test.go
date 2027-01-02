@@ -44,7 +44,7 @@ func learnFixture(t *testing.T, files map[string]string) (string, *Server, *time
 
 func learnDB(t *testing.T, s *Server, dir string) *sql.DB {
 	t.Helper()
-	database, _, err := s.getDBForPath(dir)
+	database, _, err := s.getDBForPath(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
