@@ -14,7 +14,7 @@ import (
 
 // Build metadata injected via -ldflags during build
 var (
-	Version   = "v1.6.1" // x-release-please-version
+	Version   = "v1.7.0" // x-release-please-version
 	GitCommit = "none"
 	BuildDate = "2026-12-02"
 )

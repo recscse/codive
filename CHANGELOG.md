@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.0](https://github.com/recscse/codive/compare/v1.6.1...v1.7.0) (2027-01-02)
+
+
+### Features
+
+* **db:** convert file_fts to contentless FTS5 to shrink index.db ([24de0d4](https://github.com/recscse/codive/commit/24de0d4c35f05a9ae507b56d4cfbf60a2bd653e7))
+* **db:** convert file_fts to contentless FTS5 to shrink index.db ([320bc9c](https://github.com/recscse/codive/commit/320bc9cacd1a01a1475544b4fc5d1da86ebb27fc))
+
+
+### Bug Fixes
+
+* **daemon:** fix EOF drain race and add codive diff --tests ([11b9ae6](https://github.com/recscse/codive/commit/11b9ae6813f6d119602bbb8c61f2375257dd5838))
+* **daemon:** write EOF response before clearing pending map ([8f22dfa](https://github.com/recscse/codive/commit/8f22dfafe1fb39072b601648f28a96b64f1154cd))
+* **mcp:** bound auto-index by the call deadline and share pooled DBs ([5c98ba8](https://github.com/recscse/codive/commit/5c98ba8d163a8da114384b588bec42dfa10cbc81))
+* **mcp:** bound auto-index by the call deadline, share pooled DBs, and refuse unverified upgrades ([c2bc70f](https://github.com/recscse/codive/commit/c2bc70f6e5d4320d215a5f6ddad543fe96a61efa))
+
 ## [1.6.1](https://github.com/recscse/codive/compare/v1.6.0...v1.6.1) (2026-12-28)
 
 
