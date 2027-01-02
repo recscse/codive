@@ -182,7 +182,9 @@ jobs:
           ACTUAL=$(openssl dgst -sha256 "${NAME}" | awk '{print $NF}')
           [ "${EXPECTED}" = "${ACTUAL}" ] || { echo "checksum mismatch"; exit 1; }
           case "${NAME}" in
-            *.zip) unzip -o "${NAME}"; BIN=./codive.exe ;;
+            # Windows runners have no unzip, and Git Bash's own tar is GNU tar,
+            # which can't read zip files; Windows' built-in bsdtar can.
+            *.zip) /c/Windows/System32/tar.exe -xf "${NAME}"; BIN=./codive.exe ;;
             *)     tar -xzf "${NAME}"; BIN=./codive ;;
           esac
           OUT=$("${BIN}" version --no-color)
